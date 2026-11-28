@@ -136,12 +136,14 @@ type trayNotice struct {
 	item *systray.MenuItem
 	mu   sync.Mutex
 	at   time.Time
+	text string
 }
 
 func (n *trayNotice) set(text string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.at = time.Now()
+	n.text = text
 	// A long error is clipped in the row (the full text is its tooltip) so it
 	// cannot stretch the menu.
 	setRowText(n.item, clip(text, maxNoticeRunes))
@@ -160,9 +162,19 @@ func (n *trayNotice) expire() {
 	defer n.mu.Unlock()
 	if !n.at.IsZero() && time.Since(n.at) > noticeTTL {
 		n.at = time.Time{}
+		n.text = ""
 		setRowText(n.item, noticeIdleText())
 		setRowTip(n.item, "")
 	}
+}
+
+func (n *trayNotice) errorText() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.at.IsZero() && time.Since(n.at) <= noticeTTL && strings.HasPrefix(n.text, "⚠ ") {
+		return n.text
+	}
+	return ""
 }
 
 func noticeIdleText() string {
@@ -284,6 +296,9 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 
 			mNotice := systray.AddMenuItem(noticeIdleText(), "")
 			mNotice.Disable()
+			if runtime.GOOS == "darwin" {
+				mNotice.Hide() // errors appear under the primary switch
+			}
 			notice := &trayNotice{item: mNotice}
 			exitMenu.report = notice.report
 			localAccess.report = notice.report
@@ -431,14 +446,17 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 					syncPeerMenuGroup(peerMenu, nil)
 				}
 				exitMenu.apply(withExitLatency(deriveExitMenu(st), latency))
-				exitTarget, exitIP := exitMenu.pendingTarget()
-				heroStatus, heroTone := trayHeroStatus(v, st, toggling.Load().(string), exitTarget, exitIP)
-				setDarwinTrayStatus(mToggle, heroStatus, heroTone)
 				localAccess.apply(st)
 				if st != nil && st.Claim == nil {
 					accountMenu.refresh(menuOpen.Load())
 				}
 				notice.expire()
+				exitTarget, exitIP := exitMenu.pendingTarget()
+				heroStatus, heroTone := trayHeroStatus(v, st, toggling.Load().(string), exitTarget, exitIP)
+				if errorText := notice.errorText(); errorText != "" {
+					heroStatus, heroTone = errorText, trayToneDisconnected
+				}
+				setDarwinTrayStatus(mToggle, heroStatus, heroTone)
 
 				ver := T("version", version.Version)
 				if st != nil && st.Version != "" && st.Version != version.Version {

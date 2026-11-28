@@ -116,7 +116,9 @@ static NSMenu *wtRootMenu(void);
 	if (self.isSwitch) w += wtSwitchW + 12;
 	if (self.trash > 0) w += wtTrashHit;
 	if (self.image != nil) w = MAX(w, self.image.size.width + wtTitleX + wtTitleRight);
-	return self.enclosingMenuItem.menu == wtRootMenu() ? MIN(w, wtRootMaxWidth) : w;
+	// Root action views occupy the same width as native submenu rows. A short
+	// title must not leave its hover/click row narrower than the card.
+	return self.enclosingMenuItem.menu == wtRootMenu() ? wtRootMaxWidth : w;
 }
 
 // fitWidth gives the row back its natural width. Rows stretch to the menu's
@@ -176,10 +178,12 @@ static NSMenu *wtRootMenu(void);
 		NSImage *icon = [NSImage imageWithSystemSymbolName:self.leadingSymbol accessibilityDescription:nil];
 		if (icon != nil) {
 			NSColor *tint = selected ? [NSColor selectedMenuItemTextColor] : [NSColor secondaryLabelColor];
-			NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightRegular];
+			NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
 			if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
 			icon = [icon imageWithSymbolConfiguration:conf];
-			[icon drawInRect:NSMakeRect(10, floor((wtRowHeight - 15) / 2), 15, 15)];
+			// Native submenu symbols sit just before wtTitleX. Use the same
+			// column and a smaller glyph so action text never overlaps it.
+			[icon drawInRect:NSMakeRect(19, floor((wtRowHeight - 11) / 2), 11, 11)];
 		}
 	}
 	CGFloat right = wtTitleRight;

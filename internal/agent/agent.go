@@ -98,7 +98,13 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 
 	var localAccessRoutes []string
-	if a.config.AllowLocalAccess {
+	localAccess := a.config.AllowLocalAccess
+	if localAccess && a.device.UsesNetstack() {
+		// Not fatal: the tunnel and control plane work without it.
+		log.Printf("Local access not enabled: %v", a.device.LocalAccessUnsupported())
+		localAccess = false
+	}
+	if localAccess {
 		var err error
 		localAccessRoutes, err = a.device.EnableLocalAccess()
 		if err != nil {
@@ -130,7 +136,7 @@ func (a *Agent) Start(ctx context.Context) error {
 		go a.runWUSPInit(workerCtx)
 		go a.runNetworkSpeedMonitor(workerCtx)
 	}
-	if a.config.AllowLocalAccess {
+	if localAccess {
 		a.startLocalAccessAdvertiser(workerCtx, localAccessRoutes)
 	}
 
@@ -146,6 +152,15 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// IPCAddr returns the host:port this agent's local IPC API bound, or "" when
+// it is not listening.
+func (a *Agent) IPCAddr() string {
+	if a == nil {
+		return ""
+	}
+	return a.apiServer.Addr()
 }
 
 // localAccessRun is one running route advertiser; cancel stops it and done
@@ -327,6 +342,14 @@ func (a *Agent) runHealthCheck(ctx context.Context) {
 
 func (a *Agent) runDNSCheck(ctx context.Context) {
 	defer a.wg.Done()
+
+	// On the userspace netstack the host cannot reach the tunnel resolvers;
+	// pointing its resolv.conf at them would break every host lookup. The
+	// netstack resolves with them itself.
+	if a.device.UsesNetstack() {
+		log.Printf("DNS: host resolver left unchanged (userspace netstack; tunnel DNS %v is used inside the netstack only)", a.config.Interface.DNS)
+		return
+	}
 
 	// Initial assertion + periodic re-assertion. Frequent enough to recover
 	// quickly from external rewrites (DHCP, netifd, container restarts).

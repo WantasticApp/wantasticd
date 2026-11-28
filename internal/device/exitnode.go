@@ -69,9 +69,11 @@ type ExitNodeStatus struct {
 	Users             []ExitUser `json:"users,omitempty"`
 	Refused           uint64     `json:"refused_packets,omitempty"`
 	// Client side.
-	ClientSupported bool            `json:"client_supported"`
-	Using           *ExitUse        `json:"using,omitempty"`
-	Candidates      []ExitCandidate `json:"candidates,omitempty"`
+	ClientSupported bool `json:"client_supported"`
+	// ClientUnsupportedReason says why ClientSupported is false, when known.
+	ClientUnsupportedReason string          `json:"client_unsupported_reason,omitempty"`
+	Using                   *ExitUse        `json:"using,omitempty"`
+	Candidates              []ExitCandidate `json:"candidates,omitempty"`
 }
 
 type ExitUser struct {
@@ -171,6 +173,11 @@ func (d *Device) startExitEngine() {
 
 	fn := e.onNewUser
 	d.exitGuard.onNew.Store(&fn)
+	p2p := d.device.GetP2PClient()
+	directPath := func(src netip.Addr) bool {
+		return p2p != nil && p2p.HasDirectPathToIP(src)
+	}
+	d.exitGuard.directPath.Store(&directPath)
 
 	d.exitMu.Lock()
 	d.exit = e
@@ -349,6 +356,12 @@ func (e *exitEngine) recordTickPanic() (n int, use string, gaveUp bool) {
 
 // SetExitOffer turns exit-node sharing on or off (persisted locally).
 func (d *Device) SetExitOffer(on bool) error {
+	if d.UsesNetstack() {
+		if !on {
+			return nil
+		}
+		return fmt.Errorf("exit-node sharing %w", errNetstackUnsupported)
+	}
 	e := d.exitEngine()
 	if e == nil {
 		return errors.New("tunnel is not running")
@@ -595,8 +608,19 @@ func (e *exitEngine) handleControl(peer *wgdevice.Peer, action TUNControlAction,
 	name := e.d.getPeerHostname(peer.PublicKeyHex())
 	switch action {
 	case TUNControlActionExitRequest:
+		direct := false
+		if client := e.d.device.GetP2PClient(); client != nil {
+			for _, discovered := range client.GetDiscoveredPeers() {
+				addr, valid := netip.AddrFromSlice(discovered.AssignedIP)
+				if discovered.PublicKey == key && discovered.State == wgdevice.P2PStateEstablished &&
+					valid && client.HasDirectPathToIP(addr.Unmap()) {
+					direct = true
+					break
+				}
+			}
+		}
 		e.mu.Lock()
-		offering := e.st.Offer && e.st.NAT != nil
+		offering := e.st.Offer && e.st.NAT != nil && direct
 		e.mu.Unlock()
 		flags := byte(0)
 		if offering {
@@ -659,6 +683,9 @@ func (e *exitEngine) queryDirectPeers() {
 // UseExitNode makes target (VPN IP or hostname) this device's exit node. It
 // waits up to wait for the route to go live and returns the resulting state.
 func (d *Device) UseExitNode(target string, wait time.Duration) (*ExitUse, error) {
+	if d.UsesNetstack() {
+		return nil, fmt.Errorf("using an exit node %w", errNetstackUnsupported)
+	}
 	e := d.exitEngine()
 	if e == nil {
 		return nil, errors.New("tunnel is not running")
@@ -760,6 +787,9 @@ func hasKey(m map[wgdevice.NoisePublicKey]bool, k wgdevice.NoisePublicKey) bool 
 // ClearExitNode stops using an exit node and restores normal routing.
 // Idempotent.
 func (d *Device) ClearExitNode() error {
+	if d.UsesNetstack() {
+		return nil // no exit can be in use without host routing
+	}
 	e := d.exitEngine()
 	if e == nil {
 		return errors.New("tunnel is not running")
@@ -884,7 +914,9 @@ func (e *exitEngine) reconcileClient(now time.Time) {
 			health.Offered = &v
 		}
 		ipcPeers = e.ipcPeers()
-		if dp.State == wgdevice.P2PStateEstablished && e.d.device.LookupPeer(dp.PublicKey) != nil {
+		if dp.State == wgdevice.P2PStateEstablished &&
+			e.d.device.LookupPeer(dp.PublicKey) != nil &&
+			e.d.device.GetP2PClient().HasDirectPathToIP(ip) {
 			health.Direct = true
 			if ip := ipcPeers[hex.EncodeToString(dp.PublicKey[:])]; ip.lastHandshake > 0 {
 				health.LastHandshake = time.Unix(ip.lastHandshake, 0)
@@ -1361,6 +1393,13 @@ func (e *exitEngine) useStatusLocked() *ExitUse {
 
 // ExitStatus reports exit-node state for the local API.
 func (d *Device) ExitStatus() ExitNodeStatus {
+	if d.UsesNetstack() {
+		// Checked before DetectBackend, which runs commands on Linux.
+		return ExitNodeStatus{
+			UnsupportedReason:       "exit node " + netstackUnsupportedReason,
+			ClientUnsupportedReason: "exit node " + netstackUnsupportedReason,
+		}
+	}
 	st := ExitNodeStatus{ClientSupported: runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"}
 	// Only the OS decides support here; backend detection runs commands and
 	// happens when sharing is actually enabled.

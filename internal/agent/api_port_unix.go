@@ -12,6 +12,9 @@ import (
 // runs as root and /tmp is world-writable, so writing through an existing
 // path could follow a planted symlink.
 func writePortFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".wantasticd_ipc_port.*")
 	if err != nil {
 		return err

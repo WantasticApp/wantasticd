@@ -130,8 +130,18 @@ func expiredZeroKeyMaterial(peer *Peer) {
 
 func expiredPersistentKeepalive(peer *Peer) {
 	if peer.persistentKeepaliveInterval.Load() > 0 {
+		peer.timers.firstKeepaliveSent.Store(true)
 		peer.SendKeepalive()
 	}
+}
+
+func persistentKeepaliveDelay(seconds uint32, firstSent bool) time.Duration {
+	if firstSent {
+		return time.Duration(seconds) * time.Second
+	}
+	// Spread clients started together across one existing keepalive interval.
+	// The first packet is only earlier; later packets retain the configured rate.
+	return time.Millisecond * time.Duration(1+fastrandn(seconds*1000))
 }
 
 /* Should be called after an authenticated data packet is sent. */
@@ -194,7 +204,7 @@ func (peer *Peer) timersSessionDerived() {
 func (peer *Peer) timersAnyAuthenticatedPacketTraversal() {
 	keepalive := peer.persistentKeepaliveInterval.Load()
 	if keepalive > 0 && peer.timersActive() {
-		peer.timers.persistentKeepalive.Mod(time.Duration(keepalive) * time.Second)
+		peer.timers.persistentKeepalive.Mod(persistentKeepaliveDelay(keepalive, peer.timers.firstKeepaliveSent.Load()))
 	}
 }
 
@@ -210,6 +220,7 @@ func (peer *Peer) timersStart() {
 	peer.timers.handshakeAttempts.Store(0)
 	peer.timers.sentLastMinuteHandshake.Store(false)
 	peer.timers.needAnotherKeepalive.Store(false)
+	peer.timers.firstKeepaliveSent.Store(false)
 }
 
 func (peer *Peer) timersStop() {

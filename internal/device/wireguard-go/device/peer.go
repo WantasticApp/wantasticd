@@ -41,6 +41,7 @@ type Peer struct {
 		persistentKeepalive     *Timer
 		handshakeAttempts       atomic.Uint32
 		needAnotherKeepalive    atomic.Bool
+		firstKeepaliveSent      atomic.Bool
 		sentLastMinuteHandshake atomic.Bool
 	}
 

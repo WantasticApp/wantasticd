@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,13 @@ import (
 	"wantastic-agent/internal/wusp"
 	"wantastic-agent/internal/wusp/platforms"
 )
+
+// tunnelDialer is implemented by transports that can reach addresses inside
+// the tunnel (the device: through the userspace netstack when there is no
+// system TUN). Controller-supplied transfer URLs may point into the tunnel.
+type tunnelDialer interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
 
 type uspTransport interface {
 	SendWUSPToServer([]byte) error
@@ -293,7 +301,12 @@ func newUSPRuntime(cfg *config.Config, transport uspTransport, softwareVersion s
 	// v2: written with string paths. The v1 file used registry field IDs,
 	// which shift whenever the model grows, so it is never read again.
 	_ = os.Remove(auth.PersistentFilePath("wusp-datamodel.cache"))
-	cachedBackend := newPersistentDataModelCache(telemetryBackend, dataModelCachePath(auth.PersistentFilePath("wusp-datamodel.v2.cache"), ramCacheDir), uspDataModelCacheRefresh)
+	cachedBackend := newPersistentDataModelCache(telemetryBackend, dataModelCachePath(auth.PersistentFilePath("wusp-datamodel.v2.cache"), instanceTempDir(ramCacheDir)), uspDataModelCacheRefresh)
+	if r, ok := backend.(interface {
+		RefreshOLTPaths(context.Context, []string) (*wusp.Message, []string)
+	}); ok {
+		cachedBackend.onDemand = r.RefreshOLTPaths
+	}
 	runtimeCtx, runtimeCancel := context.WithCancel(context.Background())
 	runtime := &uspRuntime{
 		ctx:                    runtimeCtx,
@@ -305,13 +318,11 @@ func newUSPRuntime(cfg *config.Config, transport uspTransport, softwareVersion s
 		controllerPublicKeyHex: controllerPublicKeyHex,
 		deviceID:               wuspSerial,
 		softwareVersion:        softwareVersion,
-		httpClient: &http.Client{
-			Timeout: 2 * time.Minute,
-		},
-		transferDir:   filepath.Join(os.TempDir(), "wantastic-usp"),
-		controlReplay: make(map[uspControlReplayKey]*uspControlReplayEntry),
-		initReady:     make(chan struct{}),
-		warmupDone:    make(chan struct{}),
+		httpClient:             newTransferHTTPClient(transport),
+		transferDir:            instanceTempDir(filepath.Join(os.TempDir(), "wantastic-usp")),
+		controlReplay:          make(map[uspControlReplayKey]*uspControlReplayEntry),
+		initReady:              make(chan struct{}),
+		warmupDone:             make(chan struct{}),
 	}
 	runtime.agent = wusp.NewUSPAgent(wusp.USPAgentOptions{
 		Collector:       cachedBackend,
@@ -932,6 +943,20 @@ func (r *uspRuntime) isControllerPeer(peerPublicKeyHex string) bool {
 	return strings.EqualFold(strings.TrimSpace(peerPublicKeyHex), r.controllerPublicKeyHex)
 }
 
+// isOLTProxy reports whether this agent represents an OLT it manages over the
+// FOS API rather than its own host. For such a proxy, host-level operations
+// (rebooting or factory-resetting the machine the agent runs on) are both
+// meaningless and dangerous: they would act on the companion box, not the OLT.
+// A generic Device.Reboot() once made the OLT companion try to reboot its
+// Windows host and exit, taking the OLT offline in the console. The OLT's own
+// reboot/restore are exposed via the dedicated WUSP.OLT.* commands instead.
+func (r *uspRuntime) isOLTProxy() bool {
+	_, ok := r.rawBackend.(interface {
+		OLTOperate(context.Context, string, *wusp.Message) error
+	})
+	return ok
+}
+
 // handleOperate implements TR-181 USP Operate commands. The dashboard sends
 // canonical "Device.Foo()" command paths; we route them to platform-specific
 // effects. Unsupported commands return ErrUSPPathUnsupported, which the
@@ -941,6 +966,11 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 	log.Printf("[USP] Operate request: %s", cmd)
 	switch cmd {
 	case "Device.Reboot()":
+		if r.isOLTProxy() {
+			// Rebooting this agent's host would reboot the companion machine,
+			// not the OLT. Refuse; the OLT is rebooted via WUSP.OLT.Reboot().
+			return nil, fmt.Errorf("%w: reboot the OLT with its own Reboot control, not Device.Reboot()", wusp.ErrUSPPathUnsupported)
+		}
 		// Schedule a reboot a few seconds out so the response can flow back
 		// to the controller before the device disappears. Real reboot needs
 		// root privileges; if `reboot`/`shutdown` is not on PATH or the
@@ -958,6 +988,9 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 		}()
 		return nil, nil
 	case "Device.FactoryReset()":
+		if r.isOLTProxy() {
+			return nil, fmt.Errorf("%w: use the OLT's own controls, not Device.FactoryReset()", wusp.ErrUSPPathUnsupported)
+		}
 		// Best-effort: clear the on-disk config and exit. The supervisor
 		// (systemd / wantasticd-watch / launchd) restarts the agent in a
 		// clean state, which then prompts the user to re-enroll.
@@ -986,19 +1019,6 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 			return nil, controller.OLTOperateWithDir(ctx, cmd, r.transferDir, input)
 		}
 		return nil, fmt.Errorf("OLT Operate not supported on this platform")
-	case wusp.WUSPOLTBackupConfigCommand, wusp.WUSPOLTRestoreConfigCommand:
-		if controller, ok := r.rawBackend.(interface {
-			OLTOperate(context.Context, string, *wusp.Message) error
-		}); ok {
-			if err := controller.OLTOperate(ctx, cmd, input); err != nil {
-				return nil, err
-			}
-			if input != nil {
-				return input, nil
-			}
-			return &wusp.Message{}, nil
-		}
-		return nil, fmt.Errorf("OLT Operate not supported on this platform")
 	case wusp.WUSPONURebootCommand, wusp.WUSPONUFactoryRestoreCommand:
 		if controller, ok := r.rawBackend.(interface {
 			ONUOperate(context.Context, string, *wusp.Message) error
@@ -1017,13 +1037,14 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 		if controller, ok := r.rawBackend.(interface {
 			ONUOperate(context.Context, string, *wusp.Message) error
 		}); ok {
-			if err := controller.ONUOperate(ctx, cmd, input); err != nil {
+			output := input
+			if output == nil {
+				output = wusp.NewMessage()
+			}
+			if err := controller.ONUOperate(ctx, cmd, output); err != nil {
 				return nil, err
 			}
-			if input != nil {
-				return input, nil
-			}
-			return &wusp.Message{}, nil
+			return output, nil
 		}
 		return nil, fmt.Errorf("ONU Operate not supported on this platform")
 	case wusp.WUSPOSUsersRebootCommand, wusp.WUSPOSUsersLogOffSessionCommand,
@@ -1141,6 +1162,34 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 				cmd = recovered
 			}
 			return r.handleCellularOperate(ctx, cmd, input)
+		}
+		if strings.HasPrefix(cmd, wusp.WUSPOLTPrefix) {
+			// Every other OLT command (Network.*, DescribeControls, ...) is
+			// dispatched by the fiberolt registry; result fields come back
+			// in the output message.
+			controller, ok := r.rawBackend.(interface {
+				OLTOperateResult(context.Context, string, string, *wusp.Message) (*wusp.Message, error)
+			})
+			if !ok {
+				return nil, wusp.ErrUSPPathUnsupported
+			}
+			return controller.OLTOperateResult(ctx, cmd, r.transferDir, input)
+		}
+		if strings.HasPrefix(cmd, wusp.WUSPONUPrefix) {
+			controller, ok := r.rawBackend.(interface {
+				ONUOperate(context.Context, string, *wusp.Message) error
+			})
+			if !ok {
+				return nil, wusp.ErrUSPPathUnsupported
+			}
+			output := input
+			if output == nil {
+				output = wusp.NewMessage()
+			}
+			if err := controller.ONUOperate(ctx, cmd, output); err != nil {
+				return nil, err
+			}
+			return output, nil
 		}
 		return nil, wusp.ErrUSPPathUnsupported
 	}
@@ -1709,6 +1758,22 @@ func (r *uspRuntime) uploadBody(req wusp.USPTransferRequest) ([]byte, error) {
 	return data, nil
 }
 
+// instanceTempDir gives an agent with its own WANTASTIC_STATE_DIR its own
+// subdirectory of a shared temp location, so two agents on one host do not
+// restore or overwrite each other's data-model cache or transfer files.
+// Without the variable the shared location is used unchanged.
+func instanceTempDir(base string) string {
+	dir := strings.TrimSpace(os.Getenv("WANTASTIC_STATE_DIR"))
+	if dir == "" {
+		return base
+	}
+	name := strings.Trim(strings.NewReplacer("/", "_", ":", "_").Replace(filepath.ToSlash(filepath.Clean(dir))), "_")
+	if name == "" || name == "." {
+		return base
+	}
+	return filepath.Join(base, name)
+}
+
 func (r *uspRuntime) transferDirectory() string {
 	if strings.TrimSpace(r.transferDir) != "" {
 		return r.transferDir
@@ -1980,7 +2045,7 @@ func safeDataModelEventPath(path string) bool {
 		return false
 	}
 	lower := strings.ToLower(path)
-	for _, token := range []string{"password", "passphrase", "username", "secret", "privatekey", "token", "credential", "psk", "certificate"} {
+	for _, token := range []string{"password", "passphrase", "username", "secret", "privatekey", "token", "credential", "psk", "presharedkey", "certificate"} {
 		if strings.Contains(lower, token) {
 			return false
 		}
@@ -2110,4 +2175,17 @@ func (r *uspRuntime) emitOnBoardRequest(ctx context.Context) error {
 		SoftwareVersion:                r.softwareVersion,
 		AgentSupportedProtocolVersions: wusp.WUSPModelVersion,
 	})
+}
+
+// newTransferHTTPClient is the client for USP upload/download transfers. It
+// dials through the transport when that can reach tunnel addresses, so a
+// transfer URL inside the tunnel works on the userspace netstack too.
+func newTransferHTTPClient(transport uspTransport) *http.Client {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	if d, ok := transport.(tunnelDialer); ok {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DialContext = d.DialContext
+		client.Transport = t
+	}
+	return client
 }

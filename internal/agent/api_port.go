@@ -10,8 +10,13 @@ import (
 // ipcPortFile is where the daemon records its IPC port for local clients. On
 // Unix it is a fixed path: a root LaunchDaemon's os.TempDir() is /tmp while a
 // user shell's on macOS is a per-user /var/folders directory, so the tray and
-// CLI would never find the port the daemon wrote.
+// CLI would never find the port the daemon wrote. An instance with its own
+// WANTASTIC_STATE_DIR keeps the file there, so two agents on one host do not
+// overwrite each other's port.
 func ipcPortFile() string {
+	if dir := strings.TrimSpace(os.Getenv("WANTASTIC_STATE_DIR")); dir != "" {
+		return filepath.Join(dir, "wantasticd_ipc_port")
+	}
 	if runtime.GOOS == "windows" {
 		return filepath.Join(os.TempDir(), "wantasticd_ipc_port")
 	}

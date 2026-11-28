@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"wantastic-agent/internal/device"
@@ -23,6 +24,10 @@ type APIServer struct {
 	server *http.Server
 	// peers returns the live peer table; replaced in tests.
 	peers func() []device.PeerInfo
+	// boundAddr is the host:port Start actually bound ("" until then). Two
+	// agents on one host get different ports, so callers in this process
+	// must use it rather than the shared port file.
+	boundAddr atomic.Pointer[string]
 }
 
 // NewAPIServer creates a new API Server instance
@@ -95,6 +100,8 @@ func (s *APIServer) Start() error {
 		log.Printf("IPC API: could not write port file %s: %v", portFile, err)
 	}
 
+	addr := listener.Addr().String()
+	s.boundAddr.Store(&addr)
 	log.Printf("Starting local IPC API on %s", s.server.Addr)
 
 	go func() {
@@ -103,6 +110,18 @@ func (s *APIServer) Start() error {
 		}
 	}()
 	return nil
+}
+
+// Addr returns the host:port the IPC API is listening on, or "" when it has
+// not started (or found no free port).
+func (s *APIServer) Addr() string {
+	if s == nil {
+		return ""
+	}
+	if p := s.boundAddr.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // Stop gracefully shuts down the API
@@ -250,6 +269,10 @@ func (s *APIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		StartedAt:  processStart.Unix(),
 		UptimeSec:  int64(time.Since(processStart).Seconds()),
 		AutoUpdate: s.agent.config.AutoUpdate,
+	}
+	if s.agent.device.UsesNetstack() {
+		status.TUNName = ""        // no host interface: the tunnel is the userspace netstack
+		status.LocalAccess = false // never active without host routing
 	}
 	status.Gateway = tunnelGateway(s.agent.config.Interface.DNS)
 	if status.DeviceRunning {

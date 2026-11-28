@@ -55,6 +55,7 @@ const (
 	// p2pEstablishedRelayGrace ignores a relay that races the promotion it
 	// belongs to; a later relay means the peer lost the direct path.
 	p2pEstablishedRelayGrace = 5 * time.Second
+	p2pMaxIPv4Candidates     = 16
 	p2pMaxIPv6Candidates     = 2
 )
 
@@ -87,6 +88,7 @@ type P2PClient struct {
 	attemptGates   map[uint32]*atomic.Int64
 	sessionByNonce map[[8]byte]*P2PSession
 	destinations   atomic.Pointer[p2pDestinationIndex]
+	closed         atomic.Bool // permanent deny for packet-path direct checks
 	// relayPinned (phase-3 residual #1) holds overlay IPs (raw address bytes) the
 	// hub says must stay on the relay — permitted but scoped pairs that may not use
 	// a direct tunnel. tryP2PByID refuses to promote a pinned peer. Guarded by mu.
@@ -179,7 +181,8 @@ func (s *P2PSession) acceptsNonce(nonce [8]byte) bool {
 }
 
 type p2pDestinationIndex struct {
-	byIP map[netip.Addr]p2pDestination
+	byIP       map[netip.Addr]p2pDestination
+	directByIP map[netip.Addr]struct{}
 }
 
 type p2pDestination struct {
@@ -286,6 +289,10 @@ func (c *P2PClient) startWorker(worker func()) {
 // Close stops every P2P goroutine. It is safe to call more than once.
 func (c *P2PClient) Close() {
 	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		// Packet-path consumers must stop treating any peer as direct as soon
+		// as this client begins shutting down.
+		c.destinations.Store(nil)
 		c.cancel()
 		c.mu.Lock()
 		for _, session := range c.sessions {
@@ -293,6 +300,8 @@ func (c *P2PClient) Close() {
 		}
 		c.mu.Unlock()
 		c.workers.Wait()
+		// A worker may have published a final index while cancellation raced.
+		c.destinations.Store(nil)
 	})
 }
 
@@ -457,22 +466,30 @@ func (c *P2PClient) tunName() string {
 
 // filterLocalCandidates keeps addresses a peer could plausibly reach: the
 // default-route address first (when it belongs to an eligible interface),
-// then other IPv4 interface addresses, then at most p2pMaxIPv6Candidates
-// IPv6 addresses ranked default-route source, global, unique-local. IPv6 is
+// then at most p2pMaxIPv4Candidates other IPv4 interface addresses, then at
+// most p2pMaxIPv6Candidates IPv6 addresses ranked default-route source,
+// global, unique-local. The cap keeps registration and relayed punch intents
+// below a typical UDP path MTU on hosts with many virtual interfaces. IPv6 is
 // the direct path that survives carrier-grade NAT, so the slots must not go
 // to addresses no peer can reach.
 func filterLocalCandidates(defaultIP, defaultIP6 net.IP, ifaces []p2pLocalInterface, ownTun string, port int) []net.UDPAddr {
-	eligible := make([]net.IP, 0, 4)
+	preferred := make([]net.IP, 0, 4)
+	var virtual []net.IP
 	for _, iface := range ifaces {
 		if iface.flags&net.FlagUp == 0 || iface.flags&net.FlagLoopback != 0 || isSkippedCandidateInterface(iface.name, ownTun) {
 			continue
 		}
 		for _, ip := range iface.ips {
 			if isUsefulLocalCandidateIP(ip) {
-				eligible = append(eligible, ip)
+				if isVirtualCandidateInterface(iface.name) {
+					virtual = append(virtual, ip)
+				} else {
+					preferred = append(preferred, ip)
+				}
 			}
 		}
 	}
+	eligible := append(preferred, virtual...)
 
 	candidates := make([]net.UDPAddr, 0, 4)
 	if defaultIP != nil {
@@ -487,7 +504,9 @@ func filterLocalCandidates(defaultIP, defaultIP6 net.IP, ifaces []p2pLocalInterf
 	for _, ip := range eligible {
 		switch {
 		case ip.To4() != nil:
-			appendPunchCandidate(&candidates, net.UDPAddr{IP: ip, Port: port}, nil)
+			if len(candidates) < p2pMaxIPv4Candidates {
+				appendPunchCandidate(&candidates, net.UDPAddr{IP: ip, Port: port}, nil)
+			}
 		case defaultIP6 != nil && ip.Equal(defaultIP6):
 			v6[0] = append(v6[0], ip)
 		case isUniqueLocalIPv6(ip):
@@ -508,6 +527,18 @@ func filterLocalCandidates(defaultIP, defaultIP6 net.IP, ifaces []p2pLocalInterf
 		}
 	}
 	return candidates
+}
+
+// Container and VM interfaces can number in the hundreds. Keep their
+// candidates as a fallback, after physical LAN and WAN addresses.
+func isVirtualCandidateInterface(name string) bool {
+	name = strings.ToLower(name)
+	for _, prefix := range [...]string{"veth", "docker", "podman", "virbr", "vboxnet", "vmnet"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isUniqueLocalIPv6(ip net.IP) bool {
@@ -873,11 +904,17 @@ func (c *P2PClient) rebuildIndexesLocked() {
 	}
 	peerKeyIndex := make(map[NoisePublicKey]uint32, len(c.peers))
 	destinationIndex := &p2pDestinationIndex{
-		byIP: make(map[netip.Addr]p2pDestination, len(c.peers)),
+		byIP:       make(map[netip.Addr]p2pDestination, len(c.peers)),
+		directByIP: make(map[netip.Addr]struct{}, len(c.peers)),
 	}
 	for _, peer := range c.peers {
 		if !peer.PublicKey.IsZero() {
 			peerKeyIndex[peer.PublicKey] = peer.ID
+		}
+		if peer.State == P2PStateEstablished && !peer.PublicKey.IsZero() {
+			if addr, ok := ipv4Netip(peer.AssignedIP); ok {
+				destinationIndex.directByIP[addr] = struct{}{}
+			}
 		}
 		if !peer.P2PCapable || peer.State == P2PStateTrying || peer.State == P2PStateEstablished ||
 			(!c.serverPeerKey.IsZero() && peer.PublicKey.Equals(c.serverPeerKey)) {
@@ -896,6 +933,20 @@ func (c *P2PClient) rebuildIndexesLocked() {
 	}
 	c.peerKeyIndex = peerKeyIndex
 	c.destinations.Store(destinationIndex)
+}
+
+// HasDirectPathToIP is safe on the packet path: the immutable index is
+// replaced when a P2P connection is established or torn down.
+func (c *P2PClient) HasDirectPathToIP(addr netip.Addr) bool {
+	if c.closed.Load() {
+		return false
+	}
+	index := c.destinations.Load()
+	if index == nil {
+		return false
+	}
+	_, ok := index.directByIP[addr]
+	return ok
 }
 
 func (c *P2PClient) setRetryGateLocked(peer *DiscoveredPeer) {

@@ -235,6 +235,11 @@ func TestP2PE2EEstablishedPeerRejoinsNewRelay(t *testing.T) {
 	a.client.HandleMessage(relayFor(b, e2eIDB, nonce))
 	b.client.HandleMessage(relayFor(a, e2eIDA, nonce))
 	waitDirect(t, a, b, 15*time.Second)
+	bIP, bOK := ipv4Netip(b.ip)
+	aIP, aOK := ipv4Netip(a.ip)
+	if !aOK || !bOK || !a.client.HasDirectPathToIP(bIP) || !b.client.HasDirectPathToIP(aIP) {
+		t.Fatal("established encrypted P2P paths were missing from the exit guard index")
+	}
 
 	// A relay racing the promotion is ignored.
 	a.client.HandleMessage(relayFor(b, e2eIDB, randomNonce(t)))
@@ -256,11 +261,17 @@ func TestP2PE2EEstablishedPeerRejoinsNewRelay(t *testing.T) {
 	if a.client.GetEndpoint(e2eIDB) != nil {
 		t.Fatal("established peer ignored a new punch relay")
 	}
+	if a.client.HasDirectPathToIP(bIP) {
+		t.Fatal("relay transition left the exit guard direct-path index enabled")
+	}
 	if a.dev.LookupPeer(b.pub) != nil && a.dev.allowedips.Lookup(b.ip) == a.dev.LookupPeer(b.pub) {
 		t.Fatal("direct peer kept the VPN route after the new relay")
 	}
 	b.client.HandleMessage(relayFor(a, e2eIDA, again))
 	waitDirect(t, a, b, 15*time.Second)
+	if !a.client.HasDirectPathToIP(bIP) {
+		t.Fatal("restored encrypted P2P path was missing from the exit guard index")
+	}
 	a.client.mu.RLock()
 	establishedAt := a.client.peers[e2eIDB].EstablishedAt
 	a.client.mu.RUnlock()

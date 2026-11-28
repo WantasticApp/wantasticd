@@ -33,7 +33,15 @@ type persistentDataModelCache struct {
 	lastRefreshErr error
 	changeObserver func(previous, current *wusp.Message)
 	startOnce      sync.Once
+	// onDemand, when set, re-reads the device pages behind an explicit Get
+	// of a subtree (OLT pages the collection cycle does not read). It
+	// returns the fresh fields and the path prefixes they replace, or nil
+	// when the cached values stand.
+	onDemand func(ctx context.Context, paths []string) (*wusp.Message, []string)
 }
+
+// onDemandRefreshTimeout bounds one on-demand subtree refresh.
+const onDemandRefreshTimeout = 20 * time.Second
 
 type dataModelCacheRefreshStatus struct {
 	UpdatedAt          time.Time `json:"updated_at"`
@@ -55,6 +63,13 @@ func newPersistentDataModelCache(backend wusp.DataBackend, path string, interval
 func (c *persistentDataModelCache) Collect(ctx context.Context, paths ...string) (*wusp.Message, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	c.mu.RLock()
+	warm := c.msg != nil && len(c.msg.Fields) > 0
+	c.mu.RUnlock()
+	if warm {
+		// Only a warm cache: on a cold one the full warm-up runs first.
+		c.refreshOnDemand(ctx, paths)
 	}
 	c.mu.RLock()
 	msg := cloneCachedMessage(c.msg)
@@ -144,8 +159,19 @@ func (c *persistentDataModelCache) Patch(msg *wusp.Message) error {
 	if c == nil || msg == nil || len(msg.Fields) == 0 {
 		return nil
 	}
+	// A Set echoes the written value back here; never keep secrets (Wi-Fi
+	// passphrases, passwords, keys) in the cache, which is also written to disk.
+	fields := make([]wusp.Field, 0, len(msg.Fields))
+	for _, f := range msg.Fields {
+		if safeDataModelEventPath(f.Path) {
+			fields = append(fields, f)
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
 	c.mu.Lock()
-	merged := mergeCachedMessageFields(c.msg, msg.Fields)
+	merged := mergeCachedMessageFields(c.msg, fields)
 	c.msg = cloneCachedMessage(merged)
 	c.mu.Unlock()
 
@@ -682,4 +708,63 @@ func subsetCachedMessage(msg *wusp.Message, paths ...string) *wusp.Message {
 		}
 	}
 	return out
+}
+
+// Snapshot returns a copy of the cached data model without triggering a
+// collection (a cold cache yields an empty message).
+func (c *persistentDataModelCache) Snapshot() *wusp.Message {
+	if c == nil {
+		return &wusp.Message{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneCachedMessage(c.msg)
+}
+
+// TelemetrySnapshot returns the agent's current cached WUSP data model
+// without triggering a collection, or nil when the WUSP runtime is absent.
+func (a *Agent) TelemetrySnapshot() *wusp.Message {
+	if a == nil || a.usp == nil || a.usp.dataModelCache == nil {
+		return nil
+	}
+	return a.usp.dataModelCache.Snapshot()
+}
+
+// refreshOnDemand applies an on-demand subtree refresh (see onDemand) to
+// the cache: fields under the replaced prefixes are dropped (rows that
+// disappeared) and the fresh ones merged in.
+func (c *persistentDataModelCache) refreshOnDemand(ctx context.Context, paths []string) {
+	if c.onDemand == nil || len(paths) == 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, onDemandRefreshTimeout)
+	defer cancel()
+	fresh, prefixes := c.onDemand(rctx, paths)
+	if fresh == nil || len(fresh.Fields) == 0 {
+		return
+	}
+	c.mu.Lock()
+	base := cloneCachedMessage(c.msg)
+	kept := base.Fields[:0]
+	for _, f := range base.Fields {
+		drop := false
+		for _, p := range prefixes {
+			if f.Path == p || (strings.HasSuffix(p, ".") && strings.HasPrefix(f.Path, p)) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			kept = append(kept, f)
+		}
+	}
+	base.Fields = kept
+	merged := mergeCachedMessageFields(base, fresh.Fields)
+	c.msg = cloneCachedMessage(merged)
+	c.mu.Unlock()
+	if encoded, err := encodeCacheMessage(merged); err == nil {
+		if err := writeCacheAtomically(c.path, encoded); err != nil {
+			log.Printf("[USP] DataModel cache on-demand write: %v", err)
+		}
+	}
 }

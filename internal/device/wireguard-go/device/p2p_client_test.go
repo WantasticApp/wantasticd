@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"wantastic-agent/internal/device/wireguard-go/tun/tuntest"
 )
 
 func TestFailPunchSessionIgnoresStaleSession(t *testing.T) {
@@ -413,6 +416,75 @@ func TestHandlePeerListRenumberKeepsDirectPath(t *testing.T) {
 	}
 }
 
+func TestDirectPathIndexRevokedWhenPeerFallsBackToRelay(t *testing.T) {
+	addr := netip.MustParseAddr("10.255.255.41")
+	client := &P2PClient{peers: map[uint32]*DiscoveredPeer{
+		41: {ID: 41, PublicKey: testNoisePublicKey(0x41), AssignedIP: net.ParseIP(addr.String()), State: P2PStateEstablished},
+	}}
+	client.mu.Lock()
+	client.rebuildIndexesLocked()
+	client.mu.Unlock()
+	if !client.HasDirectPathToIP(addr) {
+		t.Fatal("established peer missing from direct path index")
+	}
+	client.mu.Lock()
+	client.peers[41].State = P2PStateFailed
+	client.rebuildIndexesLocked()
+	client.mu.Unlock()
+	if client.HasDirectPathToIP(addr) {
+		t.Fatal("relayed peer still authorized for exit traffic")
+	}
+}
+
+func TestP2PClientCloseRevokesDirectPathIndex(t *testing.T) {
+	client := NewP2PClient(&Device{})
+	addr := netip.MustParseAddr("10.255.255.41")
+	client.mu.Lock()
+	client.peers[41] = &DiscoveredPeer{
+		ID: 41, PublicKey: testNoisePublicKey(0x41),
+		AssignedIP: net.ParseIP(addr.String()), State: P2PStateEstablished,
+	}
+	client.rebuildIndexesLocked()
+	client.mu.Unlock()
+	if !client.HasDirectPathToIP(addr) {
+		t.Fatal("established peer missing before close")
+	}
+	client.Close()
+	if client.HasDirectPathToIP(addr) {
+		t.Fatal("closed P2P client still authorizes exit traffic")
+	}
+	// A late publisher cannot reopen permission after shutdown starts.
+	client.mu.Lock()
+	client.rebuildIndexesLocked()
+	client.mu.Unlock()
+	if client.HasDirectPathToIP(addr) {
+		t.Fatal("late index publication reopened a closed P2P path")
+	}
+}
+
+func BenchmarkDirectPathLookup50k(b *testing.B) {
+	client := &P2PClient{peers: make(map[uint32]*DiscoveredPeer, 50_000)}
+	for i := range 50_000 {
+		var key NoisePublicKey
+		binary.LittleEndian.PutUint32(key[:], uint32(i+1))
+		client.peers[uint32(i)] = &DiscoveredPeer{
+			ID: uint32(i), PublicKey: key, AssignedIP: net.IPv4(10, 1, byte(i>>8), byte(i)),
+			State: P2PStateEstablished,
+		}
+	}
+	client.mu.Lock()
+	client.rebuildIndexesLocked()
+	client.mu.Unlock()
+	addr := netip.MustParseAddr("10.1.100.100")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if !client.HasDirectPathToIP(addr) {
+			b.Fatal("direct path missing")
+		}
+	}
+}
+
 func TestHandlePeerListRenumberRestartsTryingAttempt(t *testing.T) {
 	key := testNoisePublicKey(0x43)
 	client := newTestDiscoveryClient()
@@ -613,6 +685,72 @@ func TestFilterLocalCandidates(t *testing.T) {
 	}
 }
 
+func TestFilterLocalCandidatesBoundsRegistrationWithoutLosingLANOrIPv6(t *testing.T) {
+	ifaces := make([]p2pLocalInterface, 0, 102)
+	for i := 0; i < 100; i++ {
+		ifaces = append(ifaces, p2pLocalInterface{
+			name:  fmt.Sprintf("veth%d", i),
+			flags: net.FlagUp,
+			ips:   []net.IP{net.IPv4(172, 20, byte(i), 2)},
+		})
+	}
+	ifaces = append(ifaces,
+		p2pLocalInterface{name: "eth1", flags: net.FlagUp, ips: []net.IP{net.ParseIP("192.168.1.20"), net.ParseIP("2001:db8::20")}},
+		p2pLocalInterface{name: "eth0", flags: net.FlagUp, ips: []net.IP{net.ParseIP("10.0.0.2")}},
+	)
+	got := filterLocalCandidates(net.ParseIP("10.0.0.2"), net.ParseIP("2001:db8::20"), ifaces, "wantastic0", 51820)
+	if len(got) > p2pMaxIPv4Candidates+p2pMaxIPv6Candidates {
+		t.Fatalf("candidate count %d exceeded wire limit", len(got))
+	}
+	if got[0].String() != "10.0.0.2:51820" || got[1].String() != "192.168.1.20:51820" {
+		t.Fatalf("default and LAN candidates lost priority: %v", got[:2])
+	}
+	foundV6 := false
+	for _, addr := range got {
+		foundV6 = foundV6 || addr.IP.Equal(net.ParseIP("2001:db8::20"))
+	}
+	if !foundV6 {
+		t.Fatal("global IPv6 candidate was lost behind virtual IPv4 addresses")
+	}
+	register := (&P2PMessage{Subtype: P2PSubtypeRegister, Payload: EncodeP2PCandidatePayload(got)}).Encode()
+	if len(register) > 500 {
+		t.Fatalf("register payload is %d bytes; expected room for WireGuard and UDP headers under 1200-byte PMTU", len(register))
+	}
+	decoded := DecodeP2PCandidatePayload(DecodeP2PMessage(register).Payload, 0)
+	if len(decoded) != len(got) {
+		t.Fatalf("wire registration decoded %d of %d candidates", len(decoded), len(got))
+	}
+	for i := range got {
+		if decoded[i].String() != got[i].String() {
+			t.Fatalf("candidate %d changed on wire: %v != %v", i, decoded[i], got[i])
+		}
+	}
+	relay := (&P2PMessage{Subtype: P2PSubtypePunchRelay,
+		Payload: AppendP2PCandidatePayload([]byte{10, 0, 0, 2}, got)}).Encode()
+	if len(relay) > 500 || len(DecodeP2PCandidatePayload(DecodeP2PMessage(relay).Payload, net.IPv4len)) != len(got) {
+		t.Fatalf("punch relay candidate payload does not fit or round-trip: %d bytes", len(relay))
+	}
+}
+
+func BenchmarkFilterLocalCandidatesManyInterfaces(b *testing.B) {
+	ifaces := make([]p2pLocalInterface, 0, 129)
+	for i := 0; i < 128; i++ {
+		ifaces = append(ifaces, p2pLocalInterface{
+			name: fmt.Sprintf("veth%d", i), flags: net.FlagUp,
+			ips: []net.IP{net.IPv4(172, 20, byte(i), 2)},
+		})
+	}
+	ifaces = append(ifaces, p2pLocalInterface{
+		name: "eth0", flags: net.FlagUp,
+		ips: []net.IP{net.ParseIP("10.0.0.2"), net.ParseIP("2001:db8::20")},
+	})
+	defaultIP := net.ParseIP("10.0.0.2")
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		filterLocalCandidates(defaultIP, nil, ifaces, "wantastic0", 51820)
+	}
+}
+
 func TestPunchRelayForEstablishedPeerReturnsToRelay(t *testing.T) {
 	pair := genTestPair(t, false)
 	client := NewP2PClient(pair[0].dev)
@@ -634,7 +772,21 @@ func TestPunchRelayForEstablishedPeerReturnsToRelay(t *testing.T) {
 		ID: 5, PublicKey: directKey, AssignedIP: assignedIP, P2PCapable: true,
 		State: P2PStateEstablished, EstablishedAt: time.Now(), RelayPeer: relayPeer,
 	}
+	client.rebuildIndexesLocked()
 	client.mu.Unlock()
+	if !client.HasDirectPathToIP(pair[1].ip) {
+		t.Fatal("established peer missing from exit direct-path index")
+	}
+	// The remote side may already have switched back to the hub while this
+	// side still believes direct P2P is established. WireGuard must reject a
+	// relay-authenticated packet that claims the direct peer's source IP.
+	packet := tuntest.Ping(pair[0].ip, pair[1].ip)
+	pair[1].tun.Outbound <- packet
+	select {
+	case <-pair[0].tun.Inbound:
+		t.Fatal("relay packet reached the exit while direct peer owns its source IP")
+	case <-time.After(300 * time.Millisecond):
+	}
 	relay := &P2PMessage{Subtype: P2PSubtypePunchRelay, TargetID: 5, Nonce: [8]byte{7}}
 	copy(relay.PublicKey[:], directKey[:])
 	relay.SetObservedAddr(&net.UDPAddr{IP: net.IPv4(198, 51, 100, 5), Port: 41641})
@@ -663,6 +815,18 @@ func TestPunchRelayForEstablishedPeerReturnsToRelay(t *testing.T) {
 	}
 	if got := pair[0].dev.allowedips.Lookup(destination); got != relayPeer {
 		t.Fatalf("relay route was not restored")
+	}
+	if client.HasDirectPathToIP(pair[1].ip) {
+		t.Fatal("exit direct-path permission survived relay fallback")
+	}
+	pair[1].tun.Outbound <- packet
+	select {
+	case received := <-pair[0].tun.Inbound:
+		if !bytes.Equal(received, packet) {
+			t.Fatal("relay delivered a different packet after fallback")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay route did not resume after direct path teardown")
 	}
 }
 

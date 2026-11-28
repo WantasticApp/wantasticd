@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -131,7 +132,7 @@ func (d *Device) Start() error {
 		addrs[i] = prefix.Addr()
 	}
 
-	tunDev, err = d.startTUNMode(addrs)
+	tunDev, err = d.createTunnelDevice(addrs)
 
 	if err != nil {
 		d.mu.Lock()
@@ -141,6 +142,7 @@ func (d *Device) Start() error {
 	}
 
 	d.tunDev = tunDev
+	userspace := d.UsesNetstack()
 
 	// 4. Start WireGuard
 	logger := wgdevice.NewLogger(wgdevice.LogLevelError, fmt.Sprintf("(%s) ", d.config.DeviceID))
@@ -173,6 +175,63 @@ func (d *Device) Start() error {
 		return fmt.Errorf("device up: %w", err)
 	}
 
+	// Host routes and firewall rules only exist for a system TUN. On the
+	// userspace netstack the stack's own default route already sends every
+	// overlay destination into WireGuard, and the host never sees the tunnel.
+	if !userspace {
+		d.installHostRouting()
+	}
+
+	// P2P coordination uses an authenticated WireGuard transport type. Start it
+	// immediately so registration is staged behind the initial handshake. Pass
+	// the exact coordinator key so dynamic peers can never be mistaken for the
+	// server.
+	if d.config.Server.PublicKey == "" {
+		wd.StartP2P()
+	} else {
+		serverKeyHex, err := base64ToHex(d.config.Server.PublicKey)
+		if err != nil {
+			return fmt.Errorf("decode P2P coordinator key: %w", err)
+		}
+		var serverKey wgdevice.NoisePublicKey
+		if err := serverKey.FromHex(serverKeyHex); err != nil {
+			return fmt.Errorf("parse P2P coordinator key: %w", err)
+		}
+		wd.StartP2P(serverKey)
+	}
+	d.startPortMapping(wd)
+	if userspace {
+		// Exit-node sharing and use both need host routing/NAT; the engine
+		// is left off so it never runs route or firewall commands, and
+		// ExitStatus reports why (see netstackUnsupportedReason).
+		log.Printf("[EXIT] Exit node unavailable: %s", netstackUnsupportedReason)
+	} else {
+		d.startExitEngine()
+		go allowInboundThroughAppFirewall()
+	}
+
+	// Diagnostic: dump device state after Up() to verify configuration
+	if ipcState, err := wd.IpcGet(); err == nil {
+		log.Printf("WireGuard device up. Peer endpoint: %s:%d, Listen port: %d",
+			d.config.Server.Endpoint, d.config.Server.Port, d.config.Interface.ListenPort)
+
+		// Check if peer is actually configured
+		if !strings.Contains(ipcState, "public_key=") {
+			log.Printf("WARNING: No peers configured in WireGuard device!")
+		}
+		if d.config.Verbose {
+			log.Printf("IPC state:\n%s", ipcState)
+		}
+	} else {
+		log.Printf("Warning: failed to get IPC state for diagnostics: %v", err)
+	}
+
+	return nil
+}
+
+// installHostRouting adds OS routes for the server's AllowedIPs and the
+// tenant firewall rules for the system TUN. Failures are logged, never fatal.
+func (d *Device) installHostRouting() {
 	// Add static routes to the OS networking table for the server's AllowedIPs
 	// This ensures responses to pings (and other traffic) correctly route back through the TUN
 	for _, ip := range d.config.Server.AllowedIPs {
@@ -214,45 +273,6 @@ func (d *Device) Start() error {
 			log.Printf("[TUN] Configured tenant firewall access on %s for %d tunnel address(es)", d.tunName, len(tenantRules))
 		}
 	}
-
-	// P2P coordination uses an authenticated WireGuard transport type. Start it
-	// immediately so registration is staged behind the initial handshake. Pass
-	// the exact coordinator key so dynamic peers can never be mistaken for the
-	// server.
-	if d.config.Server.PublicKey == "" {
-		wd.StartP2P()
-	} else {
-		serverKeyHex, err := base64ToHex(d.config.Server.PublicKey)
-		if err != nil {
-			return fmt.Errorf("decode P2P coordinator key: %w", err)
-		}
-		var serverKey wgdevice.NoisePublicKey
-		if err := serverKey.FromHex(serverKeyHex); err != nil {
-			return fmt.Errorf("parse P2P coordinator key: %w", err)
-		}
-		wd.StartP2P(serverKey)
-	}
-	d.startPortMapping(wd)
-	d.startExitEngine()
-	go allowInboundThroughAppFirewall()
-
-	// Diagnostic: dump device state after Up() to verify configuration
-	if ipcState, err := wd.IpcGet(); err == nil {
-		log.Printf("WireGuard device up. Peer endpoint: %s:%d, Listen port: %d",
-			d.config.Server.Endpoint, d.config.Server.Port, d.config.Interface.ListenPort)
-
-		// Check if peer is actually configured
-		if !strings.Contains(ipcState, "public_key=") {
-			log.Printf("WARNING: No peers configured in WireGuard device!")
-		}
-		if d.config.Verbose {
-			log.Printf("IPC state:\n%s", ipcState)
-		}
-	} else {
-		log.Printf("Warning: failed to get IPC state for diagnostics: %v", err)
-	}
-
-	return nil
 }
 
 func (d *Device) Stop() error {
@@ -307,6 +327,9 @@ func (d *Device) Stop() error {
 	}
 
 	d.cleanupTUNMode()
+	d.mu.Lock()
+	d.netstack = nil
+	d.mu.Unlock()
 
 	if wg != nil {
 		wg.Close()
@@ -415,7 +438,11 @@ func (d *Device) applyConfig() error {
 			} else {
 				conf.WriteString("allowed_ip=0.0.0.0/0\nallowed_ip=::/0\n")
 			}
-			conf.WriteString("persistent_keepalive_interval=20\n")
+			keepalive := d.config.Server.PersistentKeepalive
+			if keepalive <= 0 || keepalive > 65535 {
+				keepalive = 25
+			}
+			fmt.Fprintf(&conf, "persistent_keepalive_interval=%d\n", keepalive)
 		}
 		return conf.String(), nil
 	}
@@ -487,6 +514,9 @@ func (d *Device) removeRoute(network string) error {
 
 // addPeerRoute adds a route for a dynamically discovered P2P peer
 func (d *Device) addPeerRoute(ip net.IP) {
+	if d.UsesNetstack() {
+		return // the netstack routes every overlay address into WireGuard
+	}
 	route := fmt.Sprintf("%s/32", ip.String())
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -673,6 +703,173 @@ func (d *Device) GetTransferStats() (uint64, uint64, error) {
 	return rx, tx, nil
 }
 
+// netstackUnsupportedReason is what features that need host routing report
+// while the tunnel runs on the userspace netstack.
+const netstackUnsupportedReason = "requires a system TUN device; this device runs the tunnel on the userspace netstack (no host routes)"
+
+// errNetstackUnsupported is returned by features that need host routing.
+var errNetstackUnsupported = errors.New(netstackUnsupportedReason)
+
+// Seams for tests: creating a system TUN needs privileges, the netstack none.
+var (
+	createNativeTUN   = tun.CreateTUN
+	createNetstackTUN = virtstack.CreateNetTUN
+)
+
+// UsesNetstack reports whether the tunnel runs on the userspace netstack
+// instead of a system TUN. The mode follows Interface.TUNMode: a system TUN
+// is only used when it is asked for, and a failure to create it is an error,
+// never a silent fallback (a desktop would otherwise show "connected" with no
+// host routes or DNS). Devices that never set TUNMode (fiberagent) always
+// use the netstack.
+func (d *Device) UsesNetstack() bool {
+	return !d.config.Interface.TUNMode
+}
+
+// createTunnelDevice creates the tun.Device WireGuard runs on: a system TUN
+// when Interface.TUNMode is set, otherwise the userspace netstack.
+func (d *Device) createTunnelDevice(addrs []netip.Addr) (tun.Device, error) {
+	// Fit the tunnel to the link that reaches the hub (lower only).
+	if linkMTU, outerIPv6 := hubLinkMTU(d.config.Server.Endpoint, d.config.Server.Port); linkMTU > 0 {
+		if mtu := effectiveTunnelMTU(d.config.Interface.MTU, linkMTU, outerIPv6); mtu != d.config.Interface.MTU {
+			log.Printf("Tunnel MTU %d -> %d to fit the %d-byte link to the hub", d.config.Interface.MTU, mtu, linkMTU)
+			d.config.Interface.MTU = mtu
+		}
+	}
+	if d.config.Interface.TUNMode {
+		return d.startTUNMode(addrs)
+	}
+	log.Printf("TUN unavailable (tun_mode disabled in config); using userspace netstack")
+	return d.startNetstackMode(addrs)
+}
+
+// startNetstackMode runs WireGuard on a gVisor userspace stack holding the
+// overlay addresses. No interface, route, firewall rule or resolver is
+// installed on the host; the agent reaches tunnel addresses through
+// DialContext/DialTunnel.
+func (d *Device) startNetstackMode(addrs []netip.Addr) (tun.Device, error) {
+	mtu := d.config.Interface.MTU
+	if mtu <= 0 {
+		mtu = 1420
+		d.config.Interface.MTU = mtu
+	}
+	dns := parseDNSAddrs(d.config.Interface.DNS)
+	tdev, ns, err := createNetstackTUN(addrs, dns, mtu)
+	if err != nil {
+		return nil, fmt.Errorf("create userspace netstack: %w", err)
+	}
+	d.mu.Lock()
+	d.netstack = ns
+	d.tunName = ""
+	d.mu.Unlock()
+	d.exitGuard.setTenant(d.config.Interface.Addresses, d.config.Server.AllowedIPs)
+	log.Printf("Userspace netstack up: addresses=%v dns=%v mtu=%d", addrs, dns, mtu)
+	return tdev, nil
+}
+
+// parseDNSAddrs keeps the IP literals of a DNS server list ("ip" or "ip:port").
+func parseDNSAddrs(servers []string) []netip.Addr {
+	var out []netip.Addr
+	for _, s := range servers {
+		s = strings.TrimSpace(s)
+		if a, err := netip.ParseAddr(s); err == nil {
+			out = append(out, a.Unmap())
+		} else if ap, err := netip.ParseAddrPort(s); err == nil {
+			out = append(out, ap.Addr().Unmap())
+		}
+	}
+	return out
+}
+
+// tunnelNetstack is the netstack WireGuard runs on, or nil in system TUN mode
+// (the TUN-mode helper stack is not attached to WireGuard and cannot carry
+// traffic) and while stopped.
+func (d *Device) tunnelNetstack() *virtstack.Net {
+	if !d.UsesNetstack() {
+		return nil
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.running {
+		return nil
+	}
+	return d.netstack
+}
+
+// tunnelPrefixes are the destinations carried by the tunnel: this device's
+// overlay subnets, the server's AllowedIPs (bar the default route) and
+// tenant local-access routes.
+func (d *Device) tunnelPrefixes() []netip.Prefix {
+	var out []netip.Prefix
+	for _, a := range d.config.Interface.Addresses {
+		out = append(out, a.Masked())
+	}
+	add := func(s string) {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(s)); err == nil && p.Bits() > 0 {
+			out = append(out, p.Masked())
+		}
+	}
+	for _, s := range d.config.Server.AllowedIPs {
+		add(s)
+	}
+	d.mu.RLock()
+	for _, routes := range d.localAccessByOwner {
+		for _, s := range routes {
+			add(s)
+		}
+	}
+	d.mu.RUnlock()
+	return out
+}
+
+// InTunnel reports whether ip is reached through the tunnel.
+func (d *Device) InTunnel(ip netip.Addr) bool {
+	return prefixesContain(d.tunnelPrefixes(), ip.Unmap())
+}
+
+// DialContext dials address the way the host would reach it with the tunnel
+// up: in netstack mode, destinations inside the tunnel go through the
+// userspace stack (the host has no route to them); everything else, and
+// everything in system TUN mode, uses the host network. Hostnames are
+// resolved by the host resolver first.
+func (d *Device) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	// Same as http.DefaultTransport's dialer, so system TUN mode is unchanged.
+	host := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	ns := d.tunnelNetstack()
+	if ns == nil {
+		return host.DialContext(ctx, network, address)
+	}
+	h, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return host.DialContext(ctx, network, address)
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		if d.InTunnel(ip) {
+			return ns.DialContext(ctx, network, address)
+		}
+		return host.DialContext(ctx, network, address)
+	}
+	if ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h); err == nil {
+		for _, ip := range ips {
+			if d.InTunnel(ip) {
+				return ns.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			}
+		}
+	}
+	return host.DialContext(ctx, network, address)
+}
+
+// DialTunnel dials through the userspace netstack (networks "tcp", "udp",
+// "ping4", "ping6"; address "host:port", or a bare IP for ping). It fails
+// in system TUN mode, where the host's own sockets reach the tunnel.
+func (d *Device) DialTunnel(ctx context.Context, network, address string) (net.Conn, error) {
+	ns := d.tunnelNetstack()
+	if ns == nil {
+		return nil, errors.New("tunnel netstack is not active")
+	}
+	return ns.DialContext(ctx, network, address)
+}
+
 // startTUNMode creates a native system TUN device for exit node functionality
 // This allows the system to route all traffic through the WireGuard tunnel
 func (d *Device) startTUNMode(addrs []netip.Addr) (tun.Device, error) {
@@ -683,16 +880,8 @@ func (d *Device) startTUNMode(addrs []netip.Addr) (tun.Device, error) {
 		tunName = "wantastic0"
 	}
 
-	// Fit the tunnel to the link that reaches the hub (lower only).
-	if linkMTU, outerIPv6 := hubLinkMTU(d.config.Server.Endpoint, d.config.Server.Port); linkMTU > 0 {
-		if mtu := effectiveTunnelMTU(d.config.Interface.MTU, linkMTU, outerIPv6); mtu != d.config.Interface.MTU {
-			log.Printf("Tunnel MTU %d -> %d to fit the %d-byte link to the hub", d.config.Interface.MTU, mtu, linkMTU)
-			d.config.Interface.MTU = mtu
-		}
-	}
-
 	// Create native TUN device
-	nativeTun, err := tun.CreateTUN(tunName, d.config.Interface.MTU)
+	nativeTun, err := createNativeTUN(tunName, d.config.Interface.MTU)
 	if err != nil {
 		return nil, fmt.Errorf("create native TUN device: %w", err)
 	}
@@ -728,14 +917,12 @@ func (d *Device) startTUNMode(addrs []netip.Addr) (tun.Device, error) {
 
 // cleanupTUNMode cleans up system routes and TUN interface
 func (d *Device) cleanupTUNMode() {
-	log.Printf("Cleaning up TUN mode...")
-
-	// Close native TUN device
-	if d.nativeTun != nil {
-		d.nativeTun.Close()
-		d.nativeTun = nil
+	if d.nativeTun == nil {
+		return // userspace netstack: closed with the WireGuard device
 	}
-
+	log.Printf("Cleaning up TUN mode...")
+	d.nativeTun.Close()
+	d.nativeTun = nil
 	log.Printf("TUN mode cleanup complete")
 }
 

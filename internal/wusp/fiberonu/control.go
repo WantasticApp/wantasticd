@@ -3,6 +3,7 @@ package fiberonu
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -104,9 +105,11 @@ func postCGIForm(ctx context.Context, opts Options, cgi string, form url.Values)
 }
 
 // OperateBackupConfig dumps the vendor configuration with
-// backuprestorecmd -b and returns its text.
+// backuprestorecmd -b. The vendor file may be binary, so carry it as base64
+// through WUSP's string-valued Config result without changing any bytes.
 func OperateBackupConfig(ctx context.Context, opts Options) (string, error) {
 	target := filepath.Join(os.TempDir(), fmt.Sprintf("onu-config-%d.cfg", time.Now().UnixNano()))
+	defer os.Remove(target)
 	// backuprestorecmd -b <source> <target>; the source is the vendor
 	// romfile partition (mtd1).
 	out, err := exec.CommandContext(ctx, "backuprestorecmd", "-b", "/dev/mtd1", target).CombinedOutput()
@@ -117,19 +120,29 @@ func OperateBackupConfig(ctx context.Context, opts Options) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("onu: read backup: %w", err)
 	}
-	os.Remove(target)
-	return string(data), nil
+	return encodeConfigBackup(data), nil
 }
 
-// OperateRestoreConfig applies a configuration text carried in the Operate
-// input field "Config".
+func encodeConfigBackup(data []byte) string {
+	return "wusp-base64:" + base64.StdEncoding.EncodeToString(data)
+}
+
+// OperateRestoreConfig applies a configuration carried in the Operate input
+// field "Config". Backups use base64 so binary vendor bytes survive WUSP.
 func OperateRestoreConfig(ctx context.Context, opts Options, input *wusp.Message) error {
 	text := OperateInputString(input, "Config")
 	if text == "" {
 		return fmt.Errorf("onu: RestoreConfig() requires a Config input field")
 	}
+	data, err := decodeConfigBackup(text)
+	if err != nil {
+		return fmt.Errorf("onu: invalid restore config: %w", err)
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("onu: RestoreConfig() received an empty configuration")
+	}
 	target := filepath.Join(os.TempDir(), fmt.Sprintf("onu-restore-%d.cfg", time.Now().UnixNano()))
-	if err := os.WriteFile(target, []byte(text), 0600); err != nil {
+	if err := os.WriteFile(target, data, 0600); err != nil {
 		return fmt.Errorf("onu: stage restore config: %w", err)
 	}
 	defer os.Remove(target)
@@ -138,6 +151,14 @@ func OperateRestoreConfig(ctx context.Context, opts Options, input *wusp.Message
 		return fmt.Errorf("onu: restore config: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func decodeConfigBackup(text string) ([]byte, error) {
+	const prefix = "wusp-base64:"
+	if !strings.HasPrefix(text, prefix) {
+		return []byte(text), nil
+	}
+	return base64.StdEncoding.DecodeString(strings.TrimPrefix(text, prefix))
 }
 
 // OperateUpgrade applies a firmware image staged by the agent's upload

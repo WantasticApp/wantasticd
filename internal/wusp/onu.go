@@ -155,7 +155,8 @@ var AllWUSPONUParams = []Param{
 	onuParam("LastOperationCode", TypeString, ReadOnly, "Stable machine-readable code of the latest ONU Operate command.", Limits{MaxLength: 64}),
 	onuParam("LastOperationMessage", TypeString, ReadOnly, "Short result detail of the latest ONU Operate command.", Limits{MaxLength: 256}),
 
-	onuParam("Config", TypeString, ReadOnly, "Result field of BackupConfig(): the running configuration text.", Limits{MaxLength: 1 << 20}),
+	onuParam("Config", TypeString, ReadOnly, "Result field of BackupConfig(): the running configuration text.", Limits{MaxLength: 15 << 20}),
+	onuParam("BinaryRestoreConfigSupported", TypeBoolean, ReadOnly, "True when RestoreConfig() accepts the wusp-base64 binary backup format. Older agents omit this field.", Limits{}),
 
 	// Network subsystem: interfaces, routes, firewall, DHCP, DNS, WLAN.
 	onuParam("Network.InterfaceNumberOfEntries", TypeUnsignedInt, ReadOnly, "Number of network interfaces.", Limits{Min: iptr(0)}),
@@ -320,7 +321,7 @@ var AllWUSPONUParams = []Param{
 	onuParam("Network.Firewall.Rule.{i}.Type", TypeString, ReadOnly, "Entry type: policy or rule.", Limits{Enums: []string{"policy", "rule"}}),
 	onuParam("Network.Firewall.Rule.{i}.Policy", TypeString, ReadOnly, "Chain default policy (ACCEPT, DROP) for policy-type entries.", Limits{MaxLength: 16}),
 	onuParam("Network.Firewall.Rule.{i}.Raw", TypeString, ReadOnly, "Raw iptables rule text (iptables -S form) for rule-type entries.", Limits{MaxLength: 512}),
-	onuParam("Network.Config", TypeString, ReadOnly, "Result field of BackupNetworkConfig(): full network config dump.", Limits{MaxLength: 1 << 20}),
+	onuParam("Network.Config", TypeString, ReadOnly, "Result field of BackupNetworkConfig(): full network config dump.", Limits{MaxLength: 15 << 20}),
 
 	// WAN interfaces: uplink connections with VLAN tagging (OLT assigns VLAN4000 as service VLAN).
 	onuParam("Network.WANNumberOfEntries", TypeUnsignedInt, ReadOnly, "Number of WAN interfaces.", Limits{Min: iptr(0)}),

@@ -606,7 +606,7 @@ var Tables = []Table{
 
 // Operations lists every hand-written Device.WUSP_OLT Operate command.
 var Operations = []OpBinding{
-	{Command: wusp.WUSPOLTRebootCommand, Run: systemAction("reboot")},
+	{Command: wusp.WUSPOLTRebootCommand, Run: rebootSaving()},
 	{Command: wusp.WUSPOLTFactoryRestoreCommand, Run: systemAction("restore")},
 	{Command: wusp.WUSPOLTUpgradeCommand, Run: func(oc *OpCall) error {
 		dir := oc.Env.StagingDir
@@ -829,6 +829,22 @@ func systemAction(action string) func(*OpCall) error {
 			return err
 		}
 		return oc.Env.API.SystemAction(oc.Ctx, action)
+	}
+}
+
+// rebootSaving saves the running configuration before rebooting the OLT. ONU
+// authorizations live in the running config until saved, so a plain reboot
+// brings every ONU back as "waiting for authorization" (service outage). Save
+// first; if the save fails, abort the reboot rather than risk dropping ONUs.
+func rebootSaving() func(*OpCall) error {
+	return func(oc *OpCall) error {
+		if err := oc.Login(); err != nil {
+			return err
+		}
+		if err := oc.Env.API.SaveConfig(oc.Ctx); err != nil {
+			return fmt.Errorf("save config before reboot: %w", err)
+		}
+		return oc.Env.API.SystemAction(oc.Ctx, "reboot")
 	}
 }
 

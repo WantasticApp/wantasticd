@@ -152,7 +152,9 @@ func (d *Device) handleTUNControl(peer *wgdevice.Peer, data []byte) {
 			log.Printf("[TUN] Invalid %s message from %s: %v", action, peer, err)
 			return
 		}
-		if e := d.exitEngine(); e != nil {
+		if d.UsesNetstack() {
+			log.Printf("[TUN] Coordinator exit-node assignment ignored: exit node %s", netstackUnsupportedReason)
+		} else if e := d.exitEngine(); e != nil {
 			if ip := e.ipForKey(targetPubKey); ip != "" {
 				if _, err := d.UseExitNode(ip, 0); err != nil {
 					log.Printf("[TUN] Coordinator exit-node assignment to %s failed: %v", ip, err)

@@ -1,5 +1,5 @@
 {
-  "op 00 Device.WUSP_OLT.Reboot()": "ok | /goform/setSystemReboot {\"action\":\"reboot\"}",
+  "op 00 Device.WUSP_OLT.Reboot()": "ok | /goform/setGlobalConfig {\"action\":\"all\"} ; /goform/setSystemReboot {\"action\":\"reboot\"}",
   "op 01 Device.WUSP_OLT.FactoryRestore()": "ok | /goform/setSystemRestore {\"action\":\"restore\"}",
   "op 02 Device.WUSP_OLT.ONU.Reboot()": "ok | /goform/getOntListBrife {\"PonPortName\":\"all\"} ; /goform/setOntListReboot {\"list\":[{\"cfgstate\":\"Normal\",\"desc\":\"-\",\"downcause\":\"-\",\"equipid\":\"PTF2164Q\",\"onuid\":\"0/1/2\",\"sn\":\"HWTC-00000002\",\"status\":\"online\",\"updowntime\":\"1d2h3m\"}]}",
   "op 03 Device.WUSP_OLT.ONU.Reset()": "ok | /goform/getOntListBrife {\"PonPortName\":\"all\"} ; /goform/setOntListReset {\"list\":[{\"cfgstate\":\"Normal\",\"desc\":\"-\",\"downcause\":\"-\",\"equipid\":\"PTF2164Q\",\"onuid\":\"0/1/2\",\"sn\":\"HWTC-00000002\",\"status\":\"online\",\"updowntime\":\"1d2h3m\"}]}",

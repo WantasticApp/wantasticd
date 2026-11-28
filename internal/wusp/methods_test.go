@@ -48,6 +48,7 @@ func TestSafeEncodeDecodeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildFilledMessage returned error: %v", err)
 	}
+	boundFiberConfigFixture(msg)
 
 	raw, err := EncodeMessage(msg)
 	if err != nil {
@@ -411,6 +412,7 @@ func buildMethodsFixture(profile FillProfile, deviceID string, timestamp time.Ti
 	if err != nil {
 		return methodsBenchmarkFixture{}, err
 	}
+	boundFiberConfigFixture(msg)
 
 	raw, err := EncodeMessage(msg)
 	if err != nil {

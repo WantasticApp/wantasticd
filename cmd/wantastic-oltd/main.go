@@ -30,10 +30,11 @@ import (
 	"wantastic-agent/internal/oltd/endpoints"
 	"wantastic-agent/internal/oltd/memguard"
 	"wantastic-agent/internal/oltd/netpollguard"
+	"wantastic-agent/internal/oltd/relay"
 	"wantastic-agent/internal/oltd/server"
 )
 
-const version = "0.1.0"
+const version = "0.2.1"
 
 // fdWriter writes straight to a file descriptor (no *os.File use).
 type fdWriter int
@@ -90,6 +91,9 @@ func main() {
 	maxHeap := flag.Int("max-heap-mb", 24, "heap ceiling in MiB; the GC is off, so past it the helper drains and re-executes itself keeping the listening socket (0 disables)")
 	selftestGC := flag.Duration("selftest-gc", 0, "memory stress selftest for this duration: serve synthetic requests (fake daemon replies, no daemon load) over loopback TCP, verify no GC cycle ever runs, then exercise the restart handover by re-executing; exits")
 	selftestGCChild := flag.String("selftest-gc-child", "", "internal: second stage of -selftest-gc after the re-exec (key hex)")
+	relayListen := flag.String("relay-listen", "", "TCP address for the Wantastic Cloud page relay, e.g. 0.0.0.0:17072 (empty: no relay)")
+	relayUpstream := flag.String("relay-upstream", "", "agent address the relay forwards to, ip:port (e.g. 192.168.100.117:9099)")
+	relayOrigin := flag.String("relay-origin", "", "web UI origin put on relay error replies, e.g. http://192.168.100.100")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -142,6 +146,9 @@ func main() {
 	}
 	logf("serving %s (port %d), allow-set=%v, workers=%d, cache=%s, timeout=%s, max-heap=%dMiB, %s",
 		*listen, port, *allowSet, *workers, *cacheTTL, *timeout, *maxHeap, dgram.PollImpl)
+	if *relayListen != "" {
+		startRelay(srv, *relayListen, *relayUpstream, *relayOrigin, uint64(*maxHeap)<<20)
+	}
 	err = srv.Serve()
 	if err == server.ErrRestart {
 		pool.Close()
@@ -152,6 +159,36 @@ func main() {
 	if err != nil {
 		fatalf(1, "%v", err)
 	}
+}
+
+// startRelay serves the Wantastic Cloud page relay next to the helper API.
+// The relay listener is close-on-exec, so after a heap restart the new
+// process binds it again. A relay failure is logged, never fatal: the
+// helper API keeps serving.
+func startRelay(srv *server.Server, listen, upstream, origin string, maxHeap uint64) {
+	r, err := relay.New(relay.Config{
+		Upstream: upstream, Origin: origin, Logf: logf,
+		AfterRequest: func() {
+			if heap, _ := memguard.Stats(); maxHeap > 0 && heap > maxHeap && srv.RequestRestart() {
+				logf("heap ceiling %d bytes reached in relay: draining for restart", maxHeap)
+			}
+		},
+	})
+	if err != nil {
+		logf("relay disabled: %v", err)
+		return
+	}
+	port, err := r.Listen(listen)
+	if err != nil {
+		logf("relay disabled: %v", err)
+		return
+	}
+	logf("relay serving %s (port %d) -> agent %s", listen, port, upstream)
+	go func() {
+		if err := r.Serve(); err != nil {
+			logf("relay stopped: %v", err)
+		}
+	}()
 }
 
 func envOr(k, def string) string {

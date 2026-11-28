@@ -533,9 +533,28 @@ func (c *Client) DeleteProvisionedONU(ctx context.Context, onuID string) error {
 // GET /cgi-bin/DownloadCfg/olt_config.txt.
 func (c *Client) DownloadConfig(ctx context.Context) (string, error) {
 	var status any
-	if err := c.post(ctx, "/goform/getExportStatus", map[string]any{}, &status); err == nil {
-		if code, ok := replyCode(status); ok && code != "0" && code != "" && code != "success" {
-			return "", fmt.Errorf("download config: export not ready (errCode=%s); save the configuration first", code)
+	if err := c.post(ctx, "/goform/getExportStatus", map[string]any{}, &status); err != nil {
+		return "", fmt.Errorf("download config: export status: %w", err)
+	}
+	code, ok := replyCode(status)
+	if !ok || code == "" {
+		return "", fmt.Errorf("download config: export status did not confirm a ready file")
+	}
+	if code != "0" && code != "success" {
+		return "", fmt.Errorf("download config: export not ready (errCode=%s); save the configuration first", code)
+	}
+	return c.downloadConfigFile(ctx)
+}
+
+func (c *Client) downloadConfigFile(ctx context.Context) (string, error) {
+	// The status request may be served by wantastic-oltd without opening a
+	// web session, but the file endpoint is served only by the OLT web UI.
+	if c.sessionCookie() == "" {
+		if err := c.webLogin(ctx); err != nil {
+			return "", fmt.Errorf("download config: web login: %w", err)
+		}
+		if c.sessionCookie() == "" {
+			return "", fmt.Errorf("download config: %w", errNoSession)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/cgi-bin/DownloadCfg/olt_config.txt", nil)
@@ -555,9 +574,28 @@ func (c *Client) DownloadConfig(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download config: http %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	const maxConfigBytes = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxConfigBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > maxConfigBytes {
+		return "", fmt.Errorf("download config: export exceeds %d bytes", maxConfigBytes)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	trimmed = bytes.TrimPrefix(trimmed, []byte{0xef, 0xbb, 0xbf})
+	trimmed = bytes.TrimSpace(trimmed)
+	prefix := bytes.ToLower(trimmed[:min(len(trimmed), 16)])
+	if len(trimmed) == 0 || bytes.HasPrefix(prefix, []byte("<html")) || bytes.HasPrefix(prefix, []byte("<!doctype html")) {
+		return "", fmt.Errorf("download config: export is empty or the OLT returned a login page")
+	}
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var reply map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &reply) == nil {
+			if _, hasErrorCode := reply["errCode"]; hasErrorCode {
+				return "", fmt.Errorf("download config: OLT returned an API response instead of a configuration file")
+			}
+		}
 	}
 	return string(raw), nil
 }

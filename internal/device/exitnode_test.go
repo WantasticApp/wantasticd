@@ -44,6 +44,13 @@ func TestExitGuardRequiresOptIn(t *testing.T) {
 	fn := func(a netip.Addr) { announced = append(announced, a); done <- struct{}{} }
 	g.onNew.Store(&fn)
 	g.allow.Store(true)
+	direct := false
+	checkDirect := func(a netip.Addr) bool { return direct && a == netip.MustParseAddr("10.255.255.44") }
+	g.directPath.Store(&checkDirect)
+	if g.forwardable(ipv4Packet("10.255.255.44", "1.1.1.1"), 200) {
+		t.Fatal("relayed internet traffic forwarded while sharing was enabled")
+	}
+	direct = true
 	if !g.forwardable(ipv4Packet("10.255.255.44", "1.1.1.1"), 200) {
 		t.Fatal("internet refused after opt-in")
 	}

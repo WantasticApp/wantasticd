@@ -18,6 +18,9 @@ import (
 type exitGuard struct {
 	allow  atomic.Bool
 	tenant atomic.Pointer[[]netip.Prefix]
+	// directPath consults the P2P client's immutable path index. The exit
+	// device must reject internet traffic arriving over the hub relay.
+	directPath atomic.Pointer[func(netip.Addr) bool]
 
 	// users: overlay source -> last seen (unix seconds).
 	users    sync.Map
@@ -117,6 +120,14 @@ func (g *exitGuard) forwardable(pkt []byte, now int64) bool {
 		g.dropped.Add(1)
 		if last := g.lastDrop.Load(); now-last >= 30 && g.lastDrop.CompareAndSwap(last, now) {
 			log.Printf("[EXIT] Refused internet-bound traffic from peer %s to %s: exit-node is off on this device", src, dst)
+		}
+		return false
+	}
+	check := g.directPath.Load()
+	if check == nil || !(*check)(src) {
+		g.dropped.Add(1)
+		if last := g.lastDrop.Load(); now-last >= 30 && g.lastDrop.CompareAndSwap(last, now) {
+			log.Printf("[EXIT] Refused internet-bound traffic from peer %s to %s: direct P2P path is unavailable", src, dst)
 		}
 		return false
 	}

@@ -277,6 +277,9 @@ func selectPrivateLANRoutes(candidates []localNetworkCandidate, tunName string) 
 // EnableLocalAccess discovers private, directly attached IPv4 subnets and
 // enables forwarding/SNAT from the Wantastic TUN to those subnets.
 func (d *Device) EnableLocalAccess() ([]string, error) {
+	if err := d.LocalAccessUnsupported(); err != nil {
+		return nil, err
+	}
 	d.mu.RLock()
 	if d.localAccessShared {
 		routes := append([]string(nil), d.localAccessPublished...)
@@ -447,7 +450,10 @@ func (d *Device) syncLocalAccessRoutes() error {
 	// Prefer a directly connected LAN over an identical/overlapping tenant
 	// advertisement. This avoids stealing access to the user's current LAN when
 	// another site happens to use the same RFC1918 range.
-	localRoutes, _ := discoverPrivateLANRoutes(tunName)
+	var localRoutes []string
+	if !d.UsesNetstack() {
+		localRoutes, _ = discoverPrivateLANRoutes(tunName)
+	}
 	desiredSystemRoutes := make([]string, 0, len(desired))
 	for _, route := range desired {
 		if !routeOverlapsAny(route, localRoutes) {
@@ -469,6 +475,12 @@ func (d *Device) syncLocalAccessRoutes() error {
 	}
 	if err := d.device.IpcSet(cfg.String()); err != nil {
 		return fmt.Errorf("apply tenant local-access routes to server peer: %w", err)
+	}
+
+	if d.UsesNetstack() {
+		// The server peer now carries the routes, so the netstack reaches
+		// them; there is no host routing table to update.
+		return nil
 	}
 
 	currentSet := make(map[string]struct{}, len(current))
@@ -519,4 +531,13 @@ func routeOverlapsAny(route string, candidates []string) bool {
 		}
 	}
 	return false
+}
+
+// LocalAccessUnsupported is nil when local-access sharing can run, else why
+// it cannot (the userspace netstack has no host routing or forwarding).
+func (d *Device) LocalAccessUnsupported() error {
+	if d.UsesNetstack() {
+		return fmt.Errorf("local access sharing %w", errNetstackUnsupported)
+	}
+	return nil
 }

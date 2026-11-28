@@ -266,7 +266,12 @@ func (s *APIServer) handlePing(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pingMaxDuration+5*time.Second)
 	defer cancel()
-	res, err := probeFunc(ctx, addrs, wifiprobe.Options{Count: count, Interval: interval, Timeout: timeout})
+	probe := probeFunc
+	if s.agent != nil && s.agent.device != nil && s.agent.device.UsesNetstack() {
+		// Host ICMP has no route into a netstack tunnel.
+		probe = netstackProbe(s.agent.device.DialTunnel)
+	}
+	res, err := probe(ctx, addrs, wifiprobe.Options{Count: count, Interval: interval, Timeout: timeout})
 	if err != nil {
 		writeJSON(http.StatusServiceUnavailable, PingResponse{Error: "ping failed: " + err.Error()})
 		return

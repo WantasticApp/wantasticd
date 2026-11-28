@@ -100,6 +100,7 @@ func CollectONU(ctx context.Context, opts Options, enabled bool, msg *wusp.Messa
 		msg.Set(wusp.WUSPONUPrefix+"Status", wusp.String("disabled"))
 		return
 	}
+	msg.Set(wusp.WUSPONUPrefix+"BinaryRestoreConfigSupported", wusp.Bool(true))
 
 	st := &statusWriter{msg: msg}
 	ok := false

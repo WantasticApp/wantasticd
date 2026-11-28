@@ -32,6 +32,8 @@ type hostState struct {
 	NTPServers []string `json:"ntp_servers,omitempty"`
 	// OLTEnabled toggles the OLT backend collection and control.
 	OLTEnabled *bool `json:"olt_enabled,omitempty"`
+	// OLTAutoSave: save the OLT running config after successful writes.
+	OLTAutoSave bool `json:"olt_auto_save,omitempty"`
 	// ONUEnabled toggles the ONU backend collection and control.
 	ONUEnabled *bool `json:"onu_enabled,omitempty"`
 }
@@ -59,6 +61,8 @@ type hostBackend struct {
 	commandRunner         CommandRunner
 	// oltAPI is the vendor web API client for OLT backends; nil elsewhere.
 	oltAPI *fiberolt.Client
+	// oltCLIClient is the cached FOS telnet client (fallback data source).
+	oltCLIClient *fiberolt.CLI
 	// OLT API endpoint/credentials for proxy deployments; empty defaults to
 	// the loopback device API with the vendor default login.
 	oltAPIURL      string
@@ -177,6 +181,11 @@ func (b *hostBackend) Set(ctx context.Context, path string, value wusp.Value) er
 	if b.kind == KindONU && strings.HasPrefix(strings.TrimSpace(path), wusp.WUSPONUPrefix) {
 		return b.setONUParam(ctx, path, value)
 	}
+	// On an ONU the standard Wi-Fi model (Device.WiFi.*) is served by the vendor
+	// collector and written through the same tcapi setter as the vendor paths.
+	if b.kind == KindONU && strings.HasPrefix(strings.TrimSpace(path), "Device.WiFi.") {
+		return b.setONUParam(ctx, path, value)
+	}
 	if b.desktop != nil {
 		if handled, err := b.setDesktop(ctx, strings.TrimSpace(path), value); handled {
 			return err
@@ -223,18 +232,11 @@ func (b *hostBackend) Set(ctx context.Context, path string, value wusp.Value) er
 
 func (b *hostBackend) Delete(ctx context.Context, paths ...string) error {
 	for _, path := range paths {
-		if b.kind == KindOLT && strings.HasPrefix(strings.TrimSpace(path), wusp.WUSPOLTPrefix+"ProvisionedONU.") {
-			if index, _, ok := parseIndexedPath(path, wusp.WUSPOLTPrefix+"ProvisionedONU."); ok {
-				onuID := fiberolt.ProvisionedONUByIndex(ctx, b.oltClient(), index)
-				if onuID == "" {
-					return wusp.ErrUSPPathNotFound
-				}
-				if err := b.oltClient().DeleteProvisionedONU(ctx, onuID); err != nil {
-					return fmt.Errorf("olt: delete provisioned ONU: %w", err)
-				}
-				return nil
-			}
-			return wusp.ErrUSPPathUnsupported
+		if b.kind == KindOLT && strings.HasPrefix(strings.TrimSpace(path), wusp.WUSPOLTPrefix) {
+			// Table rows of the OLT registry (fiberolt Tables); like the
+			// original ProvisionedONU handler this acts on the first OLT
+			// path of the request only.
+			return fiberolt.DeleteObject(ctx, b.oltEnv(), path)
 		}
 		if strings.HasPrefix(strings.TrimSpace(path), "Device.Firewall.Chain.") {
 			if err := b.deleteHostFirewallRule(ctx, path); err != nil {
@@ -263,8 +265,8 @@ func (b *hostBackend) Delete(ctx context.Context, paths ...string) error {
 }
 
 func (b *hostBackend) Add(ctx context.Context, objectPath string, initial *wusp.Message) ([]string, error) {
-	if b.kind == KindOLT && strings.HasPrefix(strings.TrimSpace(objectPath), wusp.WUSPOLTPrefix+"ProvisionedONU.") {
-		return b.addProvisionedONU(ctx, initial)
+	if b.kind == KindOLT && strings.HasPrefix(strings.TrimSpace(objectPath), wusp.WUSPOLTPrefix) {
+		return fiberolt.AddObject(ctx, b.oltEnv(), objectPath, initial)
 	}
 	return b.addHostFirewallRule(ctx, objectPath, initial)
 }
@@ -2642,38 +2644,4 @@ func hasONUMarker(value string) bool {
 
 func escapePowerShellLiteral(value string) string {
 	return strings.ReplaceAll(value, `'`, `''`)
-}
-
-// addProvisionedONU provisions one ONU in the OLT authentication table from
-// the Add initial message fields (Mode, Info, LineID, Desc, OnuID).
-func (b *hostBackend) addProvisionedONU(ctx context.Context, initial *wusp.Message) ([]string, error) {
-	if initial == nil {
-		return nil, fmt.Errorf("olt: Add requires the provisioned ONU fields")
-	}
-	value := func(leaf string) string {
-		for _, field := range initial.Fields {
-			if strings.HasSuffix(field.Path, leaf) {
-				return wusp.ValueToString(field.Val)
-			}
-		}
-		return ""
-	}
-	onuID := value("OnuID")
-	if onuID == "" {
-		return nil, fmt.Errorf("olt: Add requires OnuID (e.g. 0/1/1)")
-	}
-	api := b.oltClient()
-	if err := api.EnsureLogin(ctx); err != nil {
-		return nil, fmt.Errorf("olt: login: %w", err)
-	}
-	if err := api.ProvisionONU(ctx, fiberolt.ProvisionedONU{
-		OnuID:  onuID,
-		Mode:   value("Mode"),
-		Info:   value("Info"),
-		LineID: value("LineID"),
-		Desc:   value("Desc"),
-	}); err != nil {
-		return nil, fmt.Errorf("olt: provision ONU: %w", err)
-	}
-	return []string{wusp.WUSPOLTPrefix + "ProvisionedONU." + onuID}, nil
 }

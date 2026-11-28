@@ -13,7 +13,6 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
-	"image/png"
 	"log"
 	"net/http"
 	"os"
@@ -333,7 +332,7 @@ func serveOnboarding(addr string, rt *wuspRuntime, corsOrigin string) *atomicSta
 		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = png.Encode(w, code.Image())
+		_, _ = w.Write(code.PNG())
 	})
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

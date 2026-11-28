@@ -424,3 +424,43 @@ func TestDataModelCacheEncodesPaths(t *testing.T) {
 		t.Fatalf("hostname round trip: %v %v", v, ok)
 	}
 }
+
+// A Set echoes the written value through Patch; secrets must never reach the
+// cache (memory or the file on disk).
+func TestPersistentDataModelCachePatchDropsSecrets(t *testing.T) {
+	cachePath := t.TempDir() + "/model.cache"
+	cache := newPersistentDataModelCache(staticCacheBackend{
+		msg: func() *wusp.Message {
+			msg := wusp.NewMessage()
+			msg.Set("Device.WiFi.SSID.1.SSID", wusp.String("old"))
+			return msg
+		}(),
+	}, cachePath, time.Minute)
+	patch := wusp.NewMessage()
+	patch.Set("Device.WiFi.SSID.1.SSID", wusp.String("Casa"))
+	patch.Set("Device.WiFi.AccessPoint.1.Security.KeyPassphrase", wusp.String("hunter2secret"))
+	patch.Set("Device.WiFi.AccessPoint.1.Security.PreSharedKey", wusp.String("00112233"))
+	patch.Set("Device.WUSP_ONU.Network.SSID.1.Passphrase", wusp.String("hunter2secret"))
+	if err := cache.Patch(patch); err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	msg, err := cache.Collect(context.Background(), "Device.")
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if v, _ := msg.Get("Device.WiFi.SSID.1.SSID"); wusp.ValueToString(v) != "Casa" {
+		t.Fatalf("non-secret field not patched: %#v", msg.Fields)
+	}
+	for _, f := range msg.Fields {
+		if strings.Contains(wusp.ValueToString(f.Val), "hunter2") || strings.Contains(wusp.ValueToString(f.Val), "00112233") {
+			t.Fatalf("secret %s kept in cache", f.Path)
+		}
+	}
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache file: %v", err)
+	}
+	if strings.Contains(string(raw), "hunter2") || strings.Contains(string(raw), "00112233") {
+		t.Fatalf("secret written to the cache file")
+	}
+}

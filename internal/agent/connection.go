@@ -37,7 +37,7 @@ func (a *Agent) Connect() error {
 	if err := a.device.Start(); err != nil {
 		return err
 	}
-	if a.config.AllowLocalAccess {
+	if a.config.AllowLocalAccess && !a.device.UsesNetstack() {
 		routes, err := a.device.EnableLocalAccess()
 		if err != nil {
 			log.Printf("[API] Warning: local access not restored: %v", err)

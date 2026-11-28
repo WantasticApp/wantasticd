@@ -14,6 +14,8 @@
 //	             the default Wantastic cloud)
 //	-onboard     address for the QR onboarding page (default ":9043")
 //	-no-onboard  disable the onboarding HTTP page
+//	-device-name device name pre-filled in the console claim (default:
+//	             $WANTASTIC_DEVICE_NAME, else derived from the OLT/ONU)
 package main
 
 import (
@@ -24,7 +26,6 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
-	"image/png"
 	"log"
 	"net/http"
 	"os"
@@ -40,6 +41,8 @@ import (
 	"wantastic-agent/internal/agent"
 	"wantastic-agent/internal/auth"
 	"wantastic-agent/internal/config"
+	"wantastic-agent/internal/wusp"
+	"wantastic-agent/internal/wusp/fiberolt"
 	"wantastic-agent/pkg/version"
 )
 
@@ -93,6 +96,12 @@ var onboardingPage = template.Must(template.New("onboard").Parse(`<!DOCTYPE html
 </body>
 </html>`))
 
+// Environment defaults for the OLT helper flags.
+const (
+	oltHelperEnv    = "WANTASTIC_OLT_HELPER"
+	oltHelperKeyEnv = "WANTASTIC_OLT_HELPER_KEY"
+)
+
 func main() {
 	configPath := flag.String("config", auth.DefaultConfigPath(), "Path to configuration file")
 	claimKeyPath := flag.String("claim-key", defaultClaimKeyPath(), "Path to device claim key JSON")
@@ -110,10 +119,29 @@ func main() {
 	oltShellUser := flag.String("olt-shell-user", "debug", "OLT debug shell user")
 	oltShellPass := flag.String("olt-shell-pass", "", "OLT debug shell password")
 	corsOrigin := flag.String("cors-origin", "http://192.168.100.100", "Browser origin allowed to call the proxy bridge")
+	// The claim link pre-fills the console's device name (see devicename.go).
+	deviceName := flag.String("device-name", "", "Device name pre-filled in the console claim (default: $"+deviceNameEnv+", else derived from the OLT/ONU)")
+	// Native OLT helper (wantastic-oltd on the OLT): preferred over the
+	// single-login web UI when reachable; the web UI stays the fallback.
+	oltHelper := flag.String("olt-helper", os.Getenv(oltHelperEnv), "wantastic-oltd helper address host:port (default $"+oltHelperEnv+"; empty: web UI only)")
+	oltHelperKey := flag.String("olt-helper-key", os.Getenv(oltHelperKeyEnv), "file with the wantastic-oltd HMAC key (default $"+oltHelperKeyEnv+")")
+	// Web-traffic budget: the collection cycle reads only the helper (or,
+	// without one, the status essentials); other web pages are refreshed
+	// one goform request per interval in the background (0 = never;
+	// negative = no budget, every page on every cycle).
+	oltWebBudget := flag.Duration("olt-web-budget", fiberolt.DefaultWebBudget, "interval between background OLT web page reads, one goform request each (0 = never)")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags)
 	log.Printf("fiberagent %s starting", version.Version)
+	if err := fiberolt.ConfigureHelper(*oltHelper, *oltHelperKey); err != nil {
+		log.Printf("OLT helper disabled: %v", err)
+	} else if *oltHelper != "" {
+		log.Printf("OLT helper: %s (web UI fallback)", *oltHelper)
+	}
+
+	fiberolt.ConfigureWebBudget(*oltWebBudget, auth.PersistentFilePath("olt-pages.cache.json"))
+	log.Printf("OLT web budget: one background page read per %v (cycle reads helper/essentials only)", *oltWebBudget)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -125,27 +153,43 @@ func main() {
 		cancel()
 	}()
 
+	// running is the started agent; the onboarding bridge relays to the IPC
+	// port it bound (a second fiberagent on the host binds another port).
+	var running atomic.Pointer[agent.Agent]
 	var onboard *atomic.Pointer[onboardingState]
 	var shell *oltShell
 	if *oltShellHost != "" {
 		shell = &oltShell{host: *oltShellHost, user: *oltShellUser, pass: *oltShellPass}
 	}
 	if !*noOnboard {
-		onboard = serveOnboarding(*onboardAddr, *corsOrigin, shell)
+		onboard = serveOnboarding(*onboardAddr, *corsOrigin, shell, func() string {
+			if addr := running.Load().IPCAddr(); addr != "" {
+				return "http://" + addr
+			}
+			return ""
+		}, func() (*wusp.Message, bool) {
+			agt := running.Load()
+			if agt == nil {
+				return nil, false
+			}
+			return agt.TelemetrySnapshot(), true
+		})
 	}
 
 	cfg, err := config.LoadFromFile(*configPath)
 	if err == nil {
 		applyOLTFlags(cfg, *oltURL, *oltUser, *oltPass)
 		markClaimed(onboard, "")
-		runAgent(ctx, cfg)
+		runAgent(ctx, cfg, &running)
 		return
 	}
 
 	// Unclaimed: generate (or reuse) the claim key, show the QR, and wait
 	// for the claim to complete.
 	portalURL := auth.NormalizeServerURL(*serverURL)
-	keyFile, reused, err := loadOrCreateClaimKey(*claimKeyPath, portalURL, false)
+	claimName := resolveDeviceName(ctx, newDeviceNameSource(*deviceName, *oltURL, *oltUser, *oltPass))
+	log.Printf("Device name for claim: %q", claimName)
+	keyFile, reused, err := loadOrCreateClaimKey(*claimKeyPath, portalURL, claimName, false)
 	if err != nil {
 		log.Fatalf("claim key: %v", err)
 	}
@@ -157,7 +201,6 @@ func main() {
 	if err := auth.PersistPublicKey(keyFile.PublicKey); err != nil {
 		log.Printf("Warning: could not persist public key copy: %v", err)
 	}
-	markClaimed(onboard, "")
 	setOnboard(onboard, &onboardingState{
 		ClaimURL:  keyFile.ClaimURL,
 		PublicKey: keyFile.PublicKey,
@@ -218,10 +261,15 @@ func main() {
 	applyOLTFlags(cfg, *oltURL, *oltUser, *oltPass)
 	if err := cfg.SaveToFile(*configPath); err != nil {
 		log.Printf("Warning: could not persist claimed config: %v", err)
+	} else if saved, err := config.LoadFromFile(*configPath); err == nil {
+		// Reload so the config knows its file: per-instance state such as
+		// exitnode.json is kept beside it instead of a shared temp path.
+		applyOLTFlags(saved, *oltURL, *oltUser, *oltPass)
+		cfg = saved
 	}
 	markClaimed(onboard, "")
 	log.Printf("Device claimed, starting agent")
-	runAgent(ctx, cfg)
+	runAgent(ctx, cfg, &running)
 }
 
 // applyOLTFlags enables OLT proxy management when -olt-url is given.
@@ -233,7 +281,7 @@ func applyOLTFlags(cfg *config.Config, url, user, pass string) {
 	log.Printf("OLT proxy management enabled: %s", url)
 }
 
-func runAgent(ctx context.Context, cfg *config.Config) {
+func runAgent(ctx context.Context, cfg *config.Config, running *atomic.Pointer[agent.Agent]) {
 	agt, err := agent.New(cfg)
 	if err != nil {
 		log.Fatalf("create agent: %v", err)
@@ -241,7 +289,12 @@ func runAgent(ctx context.Context, cfg *config.Config) {
 	if err := agt.Start(ctx); err != nil {
 		log.Fatalf("start agent: %v", err)
 	}
-	log.Printf("fiberagent started (tun=%q port=%d)", cfg.Interface.TUNName, cfg.Interface.ListenPort)
+	running.Store(agt)
+	tunnel := "userspace netstack"
+	if cfg.Interface.TUNMode {
+		tunnel = "system TUN " + cfg.Interface.TUNName
+	}
+	log.Printf("fiberagent started (tunnel=%s port=%d ipc=%s)", tunnel, cfg.Interface.ListenPort, agt.IPCAddr())
 	<-ctx.Done()
 	if err := agt.Stop(); err != nil {
 		log.Printf("stop agent: %v", err)
@@ -251,21 +304,35 @@ func runAgent(ctx context.Context, cfg *config.Config) {
 
 // ---- onboarding page ---------------------------------------------------
 
-func serveOnboarding(addr, corsOrigin string, shell *oltShell) *atomic.Pointer[onboardingState] {
+func serveOnboarding(addr, corsOrigin string, shell *oltShell, agentBase func() string, telemetry func() (*wusp.Message, bool)) *atomic.Pointer[onboardingState] {
 	state := &atomic.Pointer[onboardingState]{}
 	state.Store(&onboardingState{})
+	mux := onboardingMux(state, corsOrigin, shell, agentBase, telemetry)
 
+	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("onboarding page: %v", err)
+		}
+	}()
+	log.Printf("Onboarding page listening on %s", addr)
+	return state
+}
+
+// onboardingMux builds the onboarding page + browser bridge handler.
+func onboardingMux(state *atomic.Pointer[onboardingState], corsOrigin string, shell *oltShell, agentBase func() string, telemetry func() (*wusp.Message, bool)) *http.ServeMux {
 	mux := http.NewServeMux()
-	bridge := newProxyBridge("http://127.0.0.1:9034", corsOrigin)
+	bridge := newProxyBridge(agentBase, telemetry, corsOrigin)
 	bridge.register(mux)
 	mux.HandleFunc("/api/olt/reset", func(w http.ResponseWriter, r *http.Request) {
-		bridge.corsHeaders(w, r)
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
+		if bridge.preflight(w, r) {
 			return
 		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !bridge.requireOrigin(w, r) {
 			return
 		}
 		if shell == nil {
@@ -287,6 +354,9 @@ func serveOnboarding(addr, corsOrigin string, shell *oltShell) *atomic.Pointer[o
 		_ = onboardingPage.Execute(w, state.Load())
 	})
 	mux.HandleFunc("/qr.png", func(w http.ResponseWriter, r *http.Request) {
+		if bridge.preflight(w, r) {
+			return
+		}
 		claimURL := state.Load().ClaimURL
 		if claimURL == "" {
 			http.NotFound(w, r)
@@ -299,21 +369,16 @@ func serveOnboarding(addr, corsOrigin string, shell *oltShell) *atomic.Pointer[o
 		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = png.Encode(w, code.Image())
+		_, _ = w.Write(code.PNG())
 	})
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		if bridge.preflight(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(state.Load())
 	})
-
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("onboarding page: %v", err)
-		}
-	}()
-	log.Printf("Onboarding page listening on %s", addr)
-	return state
+	return mux
 }
 
 func setOnboard(state *atomic.Pointer[onboardingState], next *onboardingState) {
@@ -341,7 +406,7 @@ func defaultClaimKeyPath() string {
 	return auth.PersistentFilePath("device-claim-key.json")
 }
 
-func loadOrCreateClaimKey(path, portalBaseURL string, force bool) (*claimKeyFile, bool, error) {
+func loadOrCreateClaimKey(path, portalBaseURL, deviceName string, force bool) (*claimKeyFile, bool, error) {
 	if !force {
 		if data, err := os.ReadFile(path); err == nil {
 			var existing claimKeyFile
@@ -352,7 +417,7 @@ func loadOrCreateClaimKey(path, portalBaseURL string, force bool) (*claimKeyFile
 				return nil, false, fmt.Errorf("existing key file missing private_key or public_key")
 			}
 			existing.ServerURL = portalBaseURL
-			existing.ClaimURL = auth.BuildClaimURL(portalBaseURL, existing.PublicKey, "")
+			existing.ClaimURL = auth.BuildClaimURL(portalBaseURL, existing.PublicKey, deviceName)
 			if err := writeClaimKeyFile(path, &existing); err != nil {
 				return nil, false, fmt.Errorf("update existing key file: %w", err)
 			}
@@ -370,7 +435,7 @@ func loadOrCreateClaimKey(path, portalBaseURL string, force bool) (*claimKeyFile
 		PrivateKey: privateKey,
 		PublicKey:  publicKey,
 		ServerURL:  portalBaseURL,
-		ClaimURL:   auth.BuildClaimURL(portalBaseURL, publicKey, ""),
+		ClaimURL:   auth.BuildClaimURL(portalBaseURL, publicKey, deviceName),
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := writeClaimKeyFile(path, keyFile); err != nil {

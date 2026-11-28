@@ -19,6 +19,9 @@ func TestCollectONUDisabled(t *testing.T) {
 	assertField(t, msg, wusp.WUSPONUPrefix+"Installed", "true")
 	assertField(t, msg, wusp.WUSPONUPrefix+"Platform", "onu")
 	assertField(t, msg, wusp.WUSPONUPrefix+"Status", "disabled")
+	if _, advertised := msg.Get(wusp.WUSPONUPrefix + "BinaryRestoreConfigSupported"); advertised {
+		t.Fatal("disabled ONU advertised binary restore")
+	}
 }
 
 func TestCollectONUWithProcData(t *testing.T) {
@@ -115,6 +118,7 @@ RX Power: -18.500 dBm
 
 	// Status should be ok
 	assertField(t, msg, wusp.WUSPONUPrefix+"Status", "ok")
+	assertField(t, msg, wusp.WUSPONUPrefix+"BinaryRestoreConfigSupported", "true")
 }
 
 func TestCollectONUProcFailure(t *testing.T) {

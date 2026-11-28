@@ -407,6 +407,7 @@ func buildSchemaMessage(profile schemaFixtureProfile) (*Message, error) {
 			Val:  valueForParam(param, i),
 		})
 	}
+	boundFiberConfigFixture(msg)
 
 	return msg, nil
 }

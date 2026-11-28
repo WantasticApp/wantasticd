@@ -343,7 +343,7 @@ var WUSPOLTParamDefs = []OLTParamDef{
 	oltParam("Alarms.{i}.Message", TypeString, ReadOnly, "Alarm text.", Limits{MaxLength: 256}),
 
 	oltParam("TemperatureAlarmHigh", TypeDecimal, ReadWrite, "High temperature alarm threshold in degrees Celsius (30..80).", Limits{MinF: fptr(30), MaxF: fptr(80)}, oltUnits("°C"), oltGroup("System", "Health")),
-	oltParam("Config", TypeString, ReadOnly, "Result field of BackupConfig(): the running configuration text.", Limits{MaxLength: 1 << 20}),
+	oltParam("Config", TypeString, ReadOnly, "Result field of BackupConfig(): the running configuration text.", Limits{MaxLength: 15 << 20}),
 	oltParam("ControlSchema", TypeString, ReadOnly, "Result field of DescribeControls(): the console control schema (JSON).", Limits{MaxLength: 1 << 22}, oltGroup("System", "Agent")),
 	oltParam("AutoSave", TypeBoolean, ReadWrite, "Agent-local: save the running configuration (SaveConfig) shortly after every successful write. Default false.", Limits{}, oltLabel("Auto save"), oltGroup("System", "Agent")),
 	oltParam("ControlSchemaVersion", TypeString, ReadOnly, "Version hash of the control schema; refetch with DescribeControls() when it changes.", Limits{MaxLength: 32}, oltGroup("System", "Agent")),
@@ -431,7 +431,7 @@ var WUSPOLTParamDefs = []OLTParamDef{
 	oltParam("Network.Route.{i}.Destination", TypeString, ReadOnly, "Route destination.", Limits{MaxLength: 32}),
 	oltParam("Network.Route.{i}.Mask", TypeString, ReadOnly, "Route mask.", Limits{MaxLength: 32}),
 	oltParam("Network.Route.{i}.Gateway", TypeString, ReadOnly, "Route next hop.", Limits{MaxLength: 32}),
-	oltParam("Network.Config", TypeString, ReadOnly, "Result field of BackupNetworkConfig(): full network config.", Limits{MaxLength: 1 << 20}),
+	oltParam("Network.Config", TypeString, ReadOnly, "Result field of BackupNetworkConfig(): full network config.", Limits{MaxLength: 15 << 20}),
 
 	// Q-VLANs: 802.1Q VLAN database on the OLT.
 	oltParam("Network.QVLANNumberOfEntries", TypeUnsignedInt, ReadOnly, "Number of Q-VLAN entries.", Limits{Min: iptr(0)}),

@@ -225,6 +225,9 @@ func TestExitGuardDivertsOnlyExitTraffic(t *testing.T) {
 	g := newExitGuard()
 	g.setTenant([]netip.Prefix{netip.MustParsePrefix("10.255.255.9/32")}, []string{"10.255.255.0/24"})
 	g.allow.Store(true)
+	directAvailable := true
+	checkDirect := func(a netip.Addr) bool { return directAvailable && a == netip.MustParseAddr("10.255.255.7") }
+	g.directPath.Store(&checkDirect)
 	ux, err := newUserspaceExit(1420, func([]byte) bool { return true })
 	if err != nil {
 		t.Fatal(err)
@@ -246,6 +249,16 @@ func TestExitGuardDivertsOnlyExitTraffic(t *testing.T) {
 	if users := g.recentUsers(time.Minute); len(users) != 1 {
 		t.Fatalf("exit users = %v", users)
 	}
+	// The same peer may fall back to hub relay while the exit offer remains on.
+	// Internet packets must stop at the receive guard immediately.
+	directAvailable = false
+	beforeDrops := g.dropped.Load()
+	rec.written = nil
+	w.Write([][]byte{internet, tenant}, 0)
+	if len(rec.written) != 1 || !bytes.Equal(rec.written[0], tenant) || g.dropped.Load() != beforeDrops+1 {
+		t.Fatalf("relay fallback forwarded internet traffic: host_packets=%d drops=%d", len(rec.written), g.dropped.Load()-beforeDrops)
+	}
+	directAvailable = true
 
 	// Exit-node sharing off: internet traffic is refused, not diverted.
 	g.allow.Store(false)

@@ -230,8 +230,19 @@ func (c *atController) GetInfo(devicePath string) (*Info, error) {
 		storeATIdentity(port, info)
 	}
 
-	// Signal
-	info.Signal = c.parseSignal(at)
+	// QManager's native QMI sampler already owns a fresh signal snapshot on
+	// embedded Quectel images. Avoid seven serialized AT bridge commands when
+	// it is available; other modems keep the existing AT path.
+	var nativeSignal SignalQuality
+	var haveNativeSignal bool
+	if port == quectelATBridgePath {
+		nativeSignal, haveNativeSignal = readQManagerSignal()
+	}
+	if haveNativeSignal {
+		info.Signal = nativeSignal
+	} else {
+		info.Signal = c.parseSignal(at)
+	}
 
 	// Registration + operator
 	c.parseRegistration(at, info)
@@ -283,14 +294,21 @@ func (c *atController) GetInfo(devicePath string) (*Info, error) {
 	if lines := at.send("AT+QENG=\"servingcell\""); len(lines) > 0 {
 		c.parseQuectelServingCellInfo(lines, info)
 	}
-	if lines := at.send("AT+QRSRP"); len(lines) > 0 {
-		parseQuectelMetricAverages(lines, "QRSRP", &info.Signal.RSRP)
+	if haveNativeSignal {
+		// QENG still supplies cell identity, but its RF fields can lag the
+		// native sampler. Keep the fresh QMI readings authoritative.
+		info.Signal = nativeSignal
 	}
-	if lines := at.send("AT+QRSRQ"); len(lines) > 0 {
-		parseQuectelMetricAverages(lines, "QRSRQ", &info.Signal.RSRQ)
-	}
-	if lines := at.send("AT+QSINR"); len(lines) > 0 {
-		parseQuectelMetricAverages(lines, "QSINR", &info.Signal.SINR)
+	if !haveNativeSignal {
+		if lines := at.send("AT+QRSRP"); len(lines) > 0 {
+			parseQuectelMetricAverages(lines, "QRSRP", &info.Signal.RSRP)
+		}
+		if lines := at.send("AT+QRSRQ"); len(lines) > 0 {
+			parseQuectelMetricAverages(lines, "QRSRQ", &info.Signal.RSRQ)
+		}
+		if lines := at.send("AT+QSINR"); len(lines) > 0 {
+			parseQuectelMetricAverages(lines, "QSINR", &info.Signal.SINR)
+		}
 	}
 	if lines := at.send("AT+QCAINFO"); len(lines) > 0 {
 		info.CarrierAggregation = parseQuectelCarrierAggregation(lines)
@@ -414,6 +432,11 @@ func hasLTEAndNRCarriers(carriers []CarrierInfo) bool {
 }
 
 func (c *atController) GetSignal(devicePath string) (*SignalQuality, error) {
+	if stableQuectelATBridge() != "" {
+		if sig, ok := readQManagerSignal(); ok {
+			return &sig, nil
+		}
+	}
 	port := c.findATPort(devicePath)
 	if port == "" {
 		if smsToolAvailable() {

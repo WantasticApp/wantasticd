@@ -65,6 +65,12 @@ USP operations must serialize access to it.
 
 ## Persistent native QMI session
 
+### Optional QManager snapshot integration
+
+When [QManager's native broker](https://github.com/dr-dolomite/QManager-RM520N/tree/main/native) is already installed on the RM520N, the agent reads its root-owned `/var/run/qmanager/qmi.json` for LTE signal measurements. It accepts only schema version 1, an `up` and registered QMI state, and a monotonic sample at most five seconds old. `GetSignal` then avoids the serial AT bridge; full `GetInfo` avoids its separate signal query and three duplicate RF commands while retaining AT for identity, cell details, and Quectel-only controls. A missing or stale snapshot falls back to the existing bridge. The agent does not install or embed QManager code.
+
+The linked broker also shows a long-lived QRTR QMI service registry and bounded AT/QMI work lanes. The agent already serializes AT bridge access and caches a full modem sweep for one minute. A native QRTR adapter remains dependent on matching Qualcomm service headers and a build for this firmware's ABI, as described below.
+
 The production collector should maintain native QMI clients instead of opening
 a new AT process for every USP parameter. The runtime ABI was verified directly
 from the libraries installed on this device:

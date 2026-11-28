@@ -11,6 +11,7 @@ import (
 func styleDarwinTray(*systray.MenuItem, *systray.MenuItem, *systray.MenuItem, *systray.MenuItem, *systray.MenuItem) {
 }
 func setDarwinTrayStatus(*systray.MenuItem, string, int) {}
+func setDarwinRootSymbol(*systray.MenuItem, string)      {}
 
 // The menu open/close hooks, native switches and large images are macOS
 // only; elsewhere the menu refreshes on its timer. Windows closes the menu on

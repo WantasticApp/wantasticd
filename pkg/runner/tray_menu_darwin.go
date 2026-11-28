@@ -15,6 +15,7 @@ void wtBindText(int menuId, const char *templates, const char *initial, int tabu
 void wtSetText(int menuId, const char *text, const char *tip);
 void wtStyleRow(int menuId, int style);
 void wtSetHeroStatus(int menuId, const char *text, int tone);
+void wtSetRootSymbol(int menuId, const char *name);
 */
 import "C"
 
@@ -157,6 +158,12 @@ func setDarwinTrayStatus(toggle *systray.MenuItem, status string, tone int) {
 	ct := C.CString(status)
 	defer C.free(unsafe.Pointer(ct))
 	C.wtSetHeroStatus(C.int(menuItemID(toggle)), ct, C.int(tone))
+}
+
+func setDarwinRootSymbol(item *systray.MenuItem, symbol string) {
+	name := C.CString(symbol)
+	defer C.free(unsafe.Pointer(name))
+	C.wtSetRootSymbol(C.int(menuItemID(item)), name)
 }
 
 var heroStatusCache sync.Map

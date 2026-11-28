@@ -64,6 +64,7 @@ static NSMenu *wtRootMenu(void);
 @property (nonatomic) int style;
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic) int statusTone;
+@property (nonatomic, copy) NSString *leadingSymbol;
 @end
 
 @implementation WTKeepOpenView
@@ -131,7 +132,7 @@ static NSMenu *wtRootMenu(void);
 - (void)sync {
 	NSMenuItem *item = self.enclosingMenuItem;
 	if (item == nil) return;
-	NSString *key = [NSString stringWithFormat:@"%@|%d|%ld|%d|%p|%d|%d|%@|%d", [self shownText], item.isEnabled, (long)item.state, item.isHighlighted, self.image, self.trash, self.style, self.statusText ?: @"", self.statusTone];
+	NSString *key = [NSString stringWithFormat:@"%@|%d|%ld|%d|%p|%d|%d|%@|%d|%@", [self shownText], item.isEnabled, (long)item.state, item.isHighlighted, self.image, self.trash, self.style, self.statusText ?: @"", self.statusTone, self.leadingSymbol ?: @""];
 	if (![key isEqualToString:self.drawn]) {
 		self.drawn = key;
 		self.toolTip = self.tip ?: item.toolTip;
@@ -170,6 +171,16 @@ static NSMenu *wtRootMenu(void);
 	if (self.image != nil) {
 		NSSize sz = self.image.size;
 		[self.image drawInRect:NSMakeRect(wtTitleX, wtRowHeight, sz.width, sz.height)];
+	}
+	if (self.leadingSymbol.length > 0) {
+		NSImage *icon = [NSImage imageWithSystemSymbolName:self.leadingSymbol accessibilityDescription:nil];
+		if (icon != nil) {
+			NSColor *tint = selected ? [NSColor selectedMenuItemTextColor] : [NSColor secondaryLabelColor];
+			NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightRegular];
+			if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
+			icon = [icon imageWithSymbolConfiguration:conf];
+			[icon drawInRect:NSMakeRect(10, floor((wtRowHeight - 15) / 2), 15, 15)];
+		}
 	}
 	CGFloat right = wtTitleRight;
 	if (self.isSwitch) {
@@ -487,6 +498,29 @@ void wtSetHeroStatus(int menuId, const char *text, int tone) {
 		v.statusText = s;
 		v.statusTone = tone;
 		[v sync];
+	});
+}
+
+// Occupy the root menu's reserved icon column. Native submenu items keep
+// AppKit's submenu tracking; custom action rows draw the same symbol in-view.
+void wtSetRootSymbol(int menuId, const char *name) {
+	NSString *symbol = [NSString stringWithUTF8String:name ?: ""];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		NSMenu *root = wtRootMenu();
+		NSMenuItem *item = root ? wtFind(root, menuId) : nil;
+		if (item == nil || item.menu != root) return;
+		WTKeepOpenView *view = (WTKeepOpenView *)item.view;
+		if ([view isKindOfClass:[WTKeepOpenView class]]) {
+			view.leadingSymbol = symbol;
+			view.drawn = nil;
+			[view sync];
+			return;
+		}
+		NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+		if (icon == nil) return;
+		NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightRegular];
+		if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:[NSColor secondaryLabelColor]]];
+		item.offStateImage = [icon imageWithSymbolConfiguration:conf];
 	});
 }
 */

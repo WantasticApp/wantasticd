@@ -348,6 +348,23 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 				T("ping.summary", 99, 99, 999.0)+" · 00:00:00", T("ping.none", 99)+" · 00:00:00")
 			bindRow(mNotice, noticeIdleText(), false, false)
 			styleDarwinTray(mToggle, mHeader, mAddress, mLatency, mTraffic)
+			if runtime.GOOS == "darwin" {
+				for _, row := range []struct {
+					item   *systray.MenuItem
+					symbol string
+				}{
+					{exitMenu.offer, "rectangle.portrait.and.arrow.right"},
+					{exitMenu.root, "network"},
+					{localAccess.item, "network.badge.shield.half.filled"},
+					{accountMenu.root, "person.crop.circle"},
+					{mPeers, "person.2"},
+					{mPing, "waveform.path"},
+					{mMore, "ellipsis.circle"},
+					{mQuit, "power"},
+				} {
+					setDarwinRootSymbol(row.item, row.symbol)
+				}
+			}
 			bindRow(mDetails, T("details.placeholder"), true, true,
 				T("details.up", "99d23h")+" · "+T("details.server", "255.255.255.255:65535"),
 				T("details.handshake.ago", "99d23h")+" · "+T("details.server", "255.255.255.255:65535"),

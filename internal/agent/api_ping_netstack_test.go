@@ -59,6 +59,8 @@ func TestNetstackProbeEchoAccounting(t *testing.T) {
 				if err != nil {
 					return
 				}
+				// Keep the synthetic RTT above coarse Windows clock ticks.
+				time.Sleep(20 * time.Millisecond)
 				if _, err := server.Write(reply); err != nil {
 					return
 				}

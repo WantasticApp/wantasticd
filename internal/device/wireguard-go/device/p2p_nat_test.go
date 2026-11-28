@@ -403,15 +403,25 @@ func simulatePunch(a, b *simSide, planA, planB punchPlan) string {
 	sprayA := newPunchSpray(len(planA.spray), planA.sweeps, start, &limA)
 	sprayB := newPunchSpray(len(planB.spray), planB.sweeps, start, &limB)
 	type side struct {
-		x, y  *simSide
-		plan  punchPlan
-		spray *punchSpray
+		x, y           *simSide
+		plan           punchPlan
+		spray          *punchSpray
+		nextPrediction time.Time
 	}
-	sides := []side{{a, b, planA, sprayA}, {b, a, planB, sprayB}}
+	sides := []side{{x: a, y: b, plan: planA, spray: sprayA}, {x: b, y: a, plan: planB, spray: sprayB}}
 	now := start
 	for round := 0; now.Before(start.Add(p2pPunchTimeout)); round++ {
-		for _, s := range sides {
-			send := append([]net.UDPAddr(nil), s.plan.targets...)
+		for i := range sides {
+			s := &sides[i]
+			primary := min(s.plan.primaryCount, len(s.plan.targets))
+			if primary <= 0 {
+				primary = len(s.plan.targets)
+			}
+			send := append([]net.UDPAddr(nil), s.plan.targets[:primary]...)
+			if primary < len(s.plan.targets) && !now.Before(s.nextPrediction) {
+				send = append(send, s.plan.targets[primary:]...)
+				s.nextPrediction = now.Add(p2pPredictionInterval)
+			}
 			lo, hi := s.spray.step(now, false)
 			send = append(send, s.plan.spray[lo:hi]...)
 			for _, dst := range send {
@@ -622,6 +632,42 @@ func TestPunchStrategyAgainstSimulatedNATs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPredictedPortPacingCutsFailedAttemptIO(t *testing.T) {
+	run := func(repeatPredictions bool) int {
+		a := carrierNAT("112.96.1.1", true, randomPorts(41, 1024, 65535))
+		b := carrierNAT("117.136.2.2", true, randomPorts(42, 1024, 65535))
+		a.connect(0)
+		b.connect(0)
+		planA := planPunch(b.sessionAbout(), a.selfNAT(), 0)
+		planB := planPunch(a.sessionAbout(), b.selfNAT(), 0)
+		if repeatPredictions {
+			planA.primaryCount, planB.primaryCount = 0, 0 // previous every-round behaviour
+		}
+		if path := simulatePunch(a, b, planA, planB); path != "" {
+			t.Fatalf("random endpoint-dependent NATs unexpectedly found %s", path)
+		}
+		return a.sent + b.sent
+	}
+	previous, paced := run(true), run(false)
+	if paced >= previous/3 {
+		t.Fatalf("predicted-port pacing sent %d packets; previous behaviour sent %d", paced, previous)
+	}
+	t.Logf("failed attempt: %d packets paced vs %d before (%.1f%% fewer)", paced, previous,
+		100*float64(previous-paced)/float64(previous))
+}
+
+func TestDoubleSequentialNATWithUnrelatedMappingsNeedsRelay(t *testing.T) {
+	a := carrierNAT("112.96.1.1", true, sequentialPorts(30000, 1))
+	b := carrierNAT("117.136.2.2", true, sequentialPorts(40000, 1))
+	a.connect(40)
+	b.connect(40)
+	planA := planPunch(b.sessionAbout(), a.selfNAT(), 0)
+	planB := planPunch(a.sessionAbout(), b.selfNAT(), 0)
+	if path := simulatePunch(a, b, planA, planB); path != "" {
+		t.Fatalf("endpoint-dependent NATs unexpectedly found %q; sent %d + %d packets", path, a.sent, b.sent)
 	}
 }
 

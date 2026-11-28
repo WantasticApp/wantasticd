@@ -197,10 +197,11 @@ type p2pControlEvent struct {
 }
 
 type p2pPunchJob struct {
-	peerID  uint32
-	session *P2PSession
-	packet  []byte
-	targets []conn.Endpoint
+	peerID       uint32
+	session      *P2PSession
+	packet       []byte
+	targets      []conn.Endpoint
+	primaryCount int // observed and host candidates; predicted ports follow
 	// spray is swept sweeps times, paced, after the plain punch had a head
 	// start (see punchSpray).
 	spray  []conn.Endpoint
@@ -1237,12 +1238,13 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		plan.self, plan.peer, len(plan.spray), attempts)
 
 	job := p2pPunchJob{
-		peerID:  targetID,
-		session: session,
-		packet:  c.makeOuterPunchPacket(session),
-		targets: c.parsePunchTargets(plan.targets),
-		spray:   c.parsePunchTargets(plan.spray),
-		sweeps:  plan.sweeps,
+		peerID:       targetID,
+		session:      session,
+		packet:       c.makeOuterPunchPacket(session),
+		targets:      c.parsePunchTargets(plan.targets),
+		primaryCount: plan.primaryCount,
+		spray:        c.parsePunchTargets(plan.spray),
+		sweeps:       plan.sweeps,
 	}
 	if len(job.packet) == 0 || len(job.targets) == 0 || !c.enqueuePunchJob(job) {
 		c.mu.Lock()
@@ -1320,6 +1322,11 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 	start := time.Now()
 	deadline := start.Add(p2pPunchTimeout)
 	buffers := [][]byte{job.packet}
+	primaryCount := min(job.primaryCount, len(job.targets))
+	if primaryCount <= 0 {
+		primaryCount = len(job.targets)
+	}
+	nextPrediction := start
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	spray := newPunchSpray(len(job.spray), job.sweeps, start, &c.spraying)
@@ -1333,7 +1340,8 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 		case <-timer.C:
 		}
 
-		if now := time.Now(); now.After(deadline) {
+		now := time.Now()
+		if now.After(deadline) {
 			c.mu.Lock()
 			if job.session.Promoting {
 				// Keep punching while the handshake is validated: the peer may
@@ -1355,8 +1363,18 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 				return
 			}
 		}
-		for _, target := range job.targets {
+		for _, target := range job.targets[:primaryCount] {
 			_ = c.device.net.bind.Send(buffers, target)
+		}
+		// A UDP NAT mapping stays open for much longer than one punch round.
+		// Refresh predicted ports at a slower pace while the observed endpoint
+		// still gets every fast check. This avoids sending the same dozen
+		// guesses on every 45-300 ms round when a restrictive NAT drops them.
+		if primaryCount < len(job.targets) && !now.Before(nextPrediction) {
+			for _, target := range job.targets[primaryCount:] {
+				_ = c.device.net.bind.Send(buffers, target)
+			}
+			nextPrediction = now.Add(p2pPredictionInterval)
 		}
 		if len(job.spray) > 0 {
 			c.mu.RLock()
@@ -1402,8 +1420,13 @@ func (c *P2PClient) failPunchSessionIfCurrentLocked(peer *DiscoveredPeer, sessio
 // observed endpoint. With predict, ports next to public IPv4 targets are
 // added for sequential allocators, up to p2pMaxPredictedTargets IPv4 targets.
 func buildPunchTargets(session *P2PSession, predict bool) []net.UDPAddr {
+	targets, _ := buildPunchTargetsWithPrimary(session, predict)
+	return targets
+}
+
+func buildPunchTargetsWithPrimary(session *P2PSession, predict bool) ([]net.UDPAddr, int) {
 	if session == nil {
-		return nil
+		return nil, 0
 	}
 	all := make([]net.UDPAddr, 0, len(session.CandidateAddrs)+2)
 	for _, candidate := range session.CandidateAddrs {
@@ -1424,15 +1447,16 @@ func buildPunchTargets(session *P2PSession, predict bool) []net.UDPAddr {
 			targets = append(targets, addr)
 		}
 	}
+	primaryCount := len(targets)
 	if !predict {
-		return targets
+		return targets, primaryCount
 	}
 	limit := ipv6 + p2pMaxPredictedTargets
 	baseLen := len(targets)
 	for i := ipv6; i < baseLen && len(targets) < limit; i++ {
 		appendPortPredictionCandidates(&targets, targets[i], session.AssignedIP, limit)
 	}
-	return targets
+	return targets, primaryCount
 }
 
 func sanitizePunchTargets(candidates []net.UDPAddr, assignedIP net.IP) []net.UDPAddr {

@@ -71,6 +71,9 @@ const (
 	// p2pSprayPerRound paces a sweep over several punch rounds
 	// (at most ~700 packets/s at the fastest round interval).
 	p2pSprayPerRound = 32
+	// Predicted ports keep their NAT filter state after one check; repeating
+	// them each fast punch round wastes network and socket work.
+	p2pPredictionInterval = 2 * time.Second
 	// p2pSprayMinPort excludes ports carrier NATs do not allocate.
 	p2pSprayMinPort = 1024
 
@@ -134,6 +137,9 @@ type punchPlan struct {
 	self, peer natClass
 	// targets are punched every round.
 	targets []net.UDPAddr
+	// primaryCount separates observed/host addresses from predicted ports,
+	// which need only occasional refreshes after their NAT filter opens.
+	primaryCount int
 	// spray is swept a few times, paced, after p2pSprayDelay.
 	spray  []net.UDPAddr
 	sweeps int
@@ -155,7 +161,7 @@ func planPunch(session *P2PSession, self natClass, attempts int) punchPlan {
 	spray := plan.peer == natClassRewriting && self.stableSource() && attempts < p2pSprayMaxAttempts
 	// Small port predictions are kept for peers of unknown behaviour; they
 	// are pointless towards an easy peer and the spray covers them.
-	plan.targets = buildPunchTargets(session, !plan.peer.easy() && !spray)
+	plan.targets, plan.primaryCount = buildPunchTargetsWithPrimary(session, !plan.peer.easy() && !spray)
 	if spray {
 		n, back := p2pSprayFirstPorts, p2pSprayFirstPorts/4
 		if attempts > 0 {

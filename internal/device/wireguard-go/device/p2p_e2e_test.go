@@ -153,6 +153,25 @@ func runE2E(t *testing.T, delayB time.Duration) {
 func TestP2PE2ESimultaneous(t *testing.T) { runE2E(t, 0) }
 func TestP2PE2EDelayed(t *testing.T)      { runE2E(t, 3*time.Second) }
 
+// The coordinator advertises only the outer translated endpoint; private
+// addresses behind multiple routers are also present but are unreachable
+// across sites. The real WireGuard devices still need to finish an encrypted
+// direct handshake using the observed endpoint.
+func TestP2PE2ENestedNATRelayMetadata(t *testing.T) {
+	a, b := newE2EPair(t, nil)
+	nonce := randomNonce(t)
+	metadata := func(peer *e2eNode, id uint32, innerIP string) *P2PMessage {
+		m := relayFor(peer, id, nonce)
+		local := net.UDPAddr{IP: net.ParseIP(innerIP), Port: int(peer.dev.net.port)}
+		m.SetLocalAddr(&local)
+		m.Payload = AppendP2PCandidatePayload(peer.ip, []net.UDPAddr{peer.addr(), local})
+		return m
+	}
+	a.client.HandleMessage(metadata(b, e2eIDB, "10.0.0.2"))
+	b.client.HandleMessage(metadata(a, e2eIDA, "192.168.1.20"))
+	waitDirect(t, a, b, 15*time.Second)
+}
+
 // B only has a wrong address for A, so only A's punches arrive; B's answers
 // are the only way A learns the path works.
 func TestP2PE2EOneWay(t *testing.T) {

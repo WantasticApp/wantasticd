@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"wantastic-agent/internal/device/wireguard-go/conn"
@@ -59,6 +60,7 @@ func wgMessageType(p []byte) uint32 {
 // looked at.
 type fallbackBind struct {
 	conn.Bind
+	stunProbe atomic.Pointer[conn.STUNProbe]
 
 	mu    sync.Mutex
 	hub   netip.AddrPort
@@ -81,6 +83,19 @@ func newFallbackBind(inner conn.Bind) *fallbackBind {
 
 // Unwrap returns the UDP bind (Linux route-change handling checks its type).
 func (b *fallbackBind) Unwrap() conn.Bind { return b.Bind }
+
+// EnableSTUNProbe opts this bind into same-socket STUN response demultiplexing.
+// The caller supplies the STUN servers; enabling this does not send traffic.
+func (b *fallbackBind) EnableSTUNProbe() *conn.STUNProbe {
+	if probe := b.stunProbe.Load(); probe != nil {
+		return probe
+	}
+	probe := conn.NewSTUNProbe(b.Bind)
+	if b.stunProbe.CompareAndSwap(nil, probe) {
+		return probe
+	}
+	return b.stunProbe.Load()
+}
 
 // setHub names the hub endpoint (its resolved IP and WireGuard port).
 func (b *fallbackBind) setHub(hub netip.AddrPort) {
@@ -155,6 +170,12 @@ func (b *fallbackBind) watchUDP(fn conn.ReceiveFunc) conn.ReceiveFunc {
 	return func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 		n, err := fn(packets, sizes, eps)
 		for i := 0; i < n; i++ {
+			if sizes[i] > 0 {
+				if probe := b.stunProbe.Load(); probe != nil && probe.HandlePacket(packets[i][:sizes[i]], eps[i]) {
+					sizes[i] = 0 // WireGuard's receiver skips consumed STUN packets.
+					continue
+				}
+			}
 			if wgMessageType(packets[i][:sizes[i]]) == wgMessageResponse && b.isHub(eps[i]) {
 				b.mu.Lock()
 				b.pendingInit = time.Time{}

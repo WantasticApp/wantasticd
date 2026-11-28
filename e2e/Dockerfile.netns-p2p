@@ -1,0 +1,3 @@
+FROM debian:bookworm-slim
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    iproute2 iptables curl jq procps conntrack python3 tcpdump >/dev/null && rm -rf /var/lib/apt/lists/*

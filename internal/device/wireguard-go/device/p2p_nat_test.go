@@ -230,13 +230,14 @@ type simNAT struct {
 
 	mappings map[string]int
 	ports    map[int]bool
+	inside   map[int]int // external port -> port on the next inner layer
 	sent     map[string]bool
 }
 
 func newSimNAT(ip string, edm bool, filter simFilter, preserve bool, alloc func() int) *simNAT {
 	return &simNAT{
 		ip: net.ParseIP(ip), edm: edm, filter: filter, preserve: preserve, alloc: alloc,
-		mappings: map[string]int{}, ports: map[int]bool{}, sent: map[string]bool{},
+		mappings: map[string]int{}, ports: map[int]bool{}, inside: map[int]int{}, sent: map[string]bool{},
 	}
 }
 
@@ -255,6 +256,7 @@ func (n *simNAT) out(internalPort int, dst net.UDPAddr) net.UDPAddr {
 		}
 		n.mappings[key] = port
 		n.ports[port] = true
+		n.inside[port] = internalPort
 	}
 	n.sent[fmt.Sprintf("%d|%s", port, dst.String())] = true
 	n.sent[fmt.Sprintf("%d|%s", port, dst.IP)] = true
@@ -285,11 +287,13 @@ func randomPorts(seed int64, lo, hi int) func() int {
 }
 
 type simSide struct {
-	listen   int
-	lan      string
-	v4, v6   *simNAT
-	observed net.UDPAddr
-	sent     int
+	listen           int
+	lan              string
+	v4, v6           *simNAT
+	v4Layers         []*simNAT // inner to outer, when behind more than one NAT
+	directUDPBlocked bool      // hub UDP works; direct peer UDP is filtered
+	observed         net.UDPAddr
+	sent             int
 }
 
 var simHub = udp("203.0.113.1:51820")
@@ -297,9 +301,9 @@ var simHub = udp("203.0.113.1:51820")
 // connect maps the side's WireGuard socket to the coordinator, then lets
 // background traffic take background new mappings.
 func (s *simSide) connect(background int) {
-	s.observed = s.v4.out(s.listen, simHub)
+	s.observed, _ = s.egress(simHub)
 	for i := 0; i < background; i++ {
-		s.v4.out(s.listen, net.UDPAddr{IP: net.IPv4(198, 18, byte(i>>8), byte(i)), Port: 443})
+		s.egress(net.UDPAddr{IP: net.IPv4(198, 18, byte(i>>8), byte(i)), Port: 443})
 	}
 }
 
@@ -329,26 +333,65 @@ func (s *simSide) selfNAT() natClass {
 	return classifyNAT(s.observed, s.local(), s.candidates())
 }
 
-func (s *simSide) natFor(dst net.UDPAddr) *simNAT {
-	if dst.IP.To4() != nil {
-		return s.v4
+func (s *simSide) layers(dst net.UDPAddr) []*simNAT {
+	if dst.IP.To4() == nil {
+		if s.v6 == nil {
+			return nil
+		}
+		return []*simNAT{s.v6}
 	}
-	return s.v6
+	if len(s.v4Layers) > 0 {
+		return s.v4Layers
+	}
+	return []*simNAT{s.v4}
+}
+
+func (s *simSide) egress(dst net.UDPAddr) (net.UDPAddr, bool) {
+	if s.directUDPBlocked && dst.String() != simHub.String() {
+		return net.UDPAddr{}, false
+	}
+	port := s.listen
+	var src net.UDPAddr
+	for _, layer := range s.layers(dst) {
+		if layer == nil {
+			return net.UDPAddr{}, false
+		}
+		src = layer.out(port, dst)
+		port = src.Port
+	}
+	return src, true
+}
+
+func (s *simSide) ingress(src, dst net.UDPAddr) bool {
+	if s.directUDPBlocked {
+		return false
+	}
+	layers := s.layers(dst)
+	for i := len(layers) - 1; i >= 0; i-- {
+		layer := layers[i]
+		if !layer.in(src, dst) {
+			return false
+		}
+		if i > 0 {
+			dst = net.UDPAddr{IP: layers[i-1].ip, Port: layer.inside[dst.Port]}
+		}
+	}
+	return true
 }
 
 // punch sends one punch from x to dst; when it reaches y, y answers at its
 // source as HandlePunch does. It reports whether that answer reached x.
 func punch(x, y *simSide, dst net.UDPAddr) bool {
 	x.sent++
-	nx, ny := x.natFor(dst), y.natFor(dst)
-	if nx == nil || ny == nil {
+	src, ok := x.egress(dst)
+	if !ok || !y.ingress(src, dst) {
 		return false
 	}
-	src := nx.out(x.listen, dst)
-	if !ny.in(src, dst) {
+	reply, ok := y.egress(src)
+	if !ok {
 		return false
 	}
-	return nx.in(ny.out(y.listen, src), src)
+	return x.ingress(reply, src)
 }
 
 // simulatePunch runs both sides' plans with the real round cadence and spray
@@ -398,6 +441,80 @@ func carrierNAT(ip string, edm bool, alloc func() int) *simSide {
 func withIPv6(s *simSide, ip string) *simSide {
 	s.v6 = newSimNAT(ip, false, filterAddressPort, true, nil)
 	return s
+}
+
+func nestedHomeRouter(publicIP string, depth int) *simSide {
+	internalIPs := []string{"192.168.1.1", "100.70.1.1"}
+	layers := make([]*simNAT, 0, depth)
+	for i := 0; i < depth-1; i++ {
+		layers = append(layers, newSimNAT(internalIPs[i], false, filterAddressPort, true, sequentialPorts(40000+i*1000, 1)))
+	}
+	layers = append(layers, newSimNAT(publicIP, false, filterAddressPort, true, sequentialPorts(50000, 1)))
+	return &simSide{listen: 51820, lan: "10.0.0.2", v4Layers: layers}
+}
+
+// These cases compose actual mapping and reverse-filter decisions at every
+// layer. The encrypted WireGuard handshake is exercised by TestP2PE2E*;
+// this model tests whether its authenticated punch packets can reach a peer.
+func TestPunchStrategyNestedNATAndVPNOverlay(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b func() *simSide
+		want string
+	}{
+		{"double NAT vs triple NAT, endpoint-independent", func() *simSide {
+			return nestedHomeRouter("198.51.100.7", 2)
+		}, func() *simSide { return nestedHomeRouter("203.0.113.50", 3) }, "ipv4"},
+		{"double endpoint-dependent NAT vs triple endpoint-dependent NAT", func() *simSide {
+			s := nestedHomeRouter("198.51.100.7", 2)
+			for i, layer := range s.v4Layers {
+				layer.edm, layer.preserve, layer.alloc = true, false, randomPorts(int64(i+11), 1024, 65535)
+			}
+			return s
+		}, func() *simSide {
+			s := nestedHomeRouter("203.0.113.50", 3)
+			for i, layer := range s.v4Layers {
+				layer.edm, layer.preserve, layer.alloc = true, false, randomPorts(int64(i+21), 1024, 65535)
+			}
+			return s
+		}, ""},
+		{"full-tunnel VPN egress with public gateway", func() *simSide {
+			s := homeRouter("198.51.100.7")
+			s.lan = "10.8.0.2" // VPN overlay source, distinct from public egress
+			return s
+		}, func() *simSide { return homeRouter("203.0.113.50") }, "ipv4"},
+		{"hub UDP allowed but direct UDP blocked", func() *simSide {
+			s := nestedHomeRouter("198.51.100.7", 2)
+			s.directUDPBlocked = true
+			return s
+		}, func() *simSide { return homeRouter("203.0.113.50") }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := tc.a(), tc.b()
+			a.connect(0)
+			b.connect(0)
+			if !a.observed.IP.IsGlobalUnicast() || !b.observed.IP.IsGlobalUnicast() {
+				t.Fatalf("hub did not observe public egress: %v %v", a.observed, b.observed)
+			}
+			planA := planPunch(b.sessionAbout(), a.selfNAT(), 0)
+			planB := planPunch(a.sessionAbout(), b.selfNAT(), 0)
+			if got := simulatePunch(a, b, planA, planB); got != tc.want {
+				t.Fatalf("direct path = %q, want %q (observed %v %v, NAT %s %s)",
+					got, tc.want, a.observed, b.observed, a.selfNAT(), b.selfNAT())
+			}
+		})
+	}
+}
+
+func TestVPNOverlayCandidateDoesNotHidePhysicalPath(t *testing.T) {
+	ifaces := []p2pLocalInterface{
+		{name: "wg0", flags: net.FlagUp, ips: []net.IP{net.ParseIP("10.8.0.2")}},
+		{name: "eth0", flags: net.FlagUp, ips: []net.IP{net.ParseIP("192.168.1.20"), net.ParseIP("2001:db8::20")}},
+	}
+	got := filterLocalCandidates(net.ParseIP("10.8.0.2"), net.ParseIP("2001:db8::20"), ifaces, "wantastic0", 51820)
+	if len(got) != 2 || got[0].String() != "192.168.1.20:51820" || got[1].String() != "[2001:db8::20]:51820" {
+		t.Fatalf("VPN overlay displaced physical LAN/IPv6 candidates: %v", got)
+	}
 }
 
 // TestPunchStrategyAgainstSimulatedNATs shows which pairs get a direct path

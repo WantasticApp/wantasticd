@@ -1,0 +1,25 @@
+name: P2P Linux NAT fixture
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nested-nat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.12'
+      - name: Install Linux network tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq iproute2 iptables jq tcpdump conntrack python3
+      - name: Build real P2P peer helper
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/netns-p2p-peer" ./e2e/netns-p2p-peer
+      - name: Direct across double and triple NAT
+        run: sudo env P2P_PEER_BIN="$RUNNER_TEMP/netns-p2p-peer" bash e2e/run_netns_p2p_nat.sh allow
+      - name: Blocked direct UDP stays off
+        run: sudo env P2P_PEER_BIN="$RUNNER_TEMP/netns-p2p-peer" bash e2e/run_netns_p2p_nat.sh block

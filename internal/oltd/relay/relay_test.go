@@ -117,11 +117,19 @@ func TestRelayForwardsAllowedPaths(t *testing.T) {
 
 func TestRelayRejectsOtherPaths(t *testing.T) {
 	up, hits := fakeAgent(t)
-	base := startRelay(t, up, nil)
+	finished := make(chan struct{}, 8)
+	base := startRelay(t, up, func() { finished <- struct{}{} })
 	for _, p := range []string{"/", "/statusx", "/api/agentx", "/api/agent/../../etc/passwd", "//api/agent/x", "/goform/x"} {
 		resp, _ := do(t, "GET", base+p, "")
 		if resp.StatusCode != 404 {
 			t.Fatalf("%s: status %d, want 404", p, resp.StatusCode)
+		}
+		// A complete response can reach the client before its worker has
+		// returned to the idle pool. Keep this path test sequential.
+		select {
+		case <-finished:
+		case <-time.After(time.Second):
+			t.Fatal("relay worker did not finish rejected request")
 		}
 	}
 	if resp, _ := do(t, "DELETE", base+"/status", ""); resp.StatusCode != 405 {

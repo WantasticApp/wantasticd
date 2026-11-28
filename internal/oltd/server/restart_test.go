@@ -34,7 +34,17 @@ func TestHeapCeilingRestartHandover(t *testing.T) {
 	defer pool.Close()
 	var heap atomic.Uint64
 	heap.Store(1)
-	cfg := Config{Key: testKey, MaxHeap: 100, HeapFn: heap.Load,
+	checked := make(chan struct{}, 1)
+	cfg := Config{Key: testKey, MaxHeap: 100, HeapFn: func() uint64 {
+		v := heap.Load()
+		if v == 1 {
+			select {
+			case checked <- struct{}{}:
+			default:
+			}
+		}
+		return v
+	},
 		Backend: &dgram.Backend{Pool: pool, Timeout: time.Second,
 			Map: func(s string) string { return dir + "/" + strings.TrimPrefix(s, "/tmp/") }}}
 
@@ -51,6 +61,13 @@ func TestHeapCeilingRestartHandover(t *testing.T) {
 	busy := dial(t, addr, testKey)
 	if rep := busy.do(t, "get", "getQvlanList", nil); !rep.OK {
 		t.Fatalf("before ceiling: %+v", rep)
+	}
+	// The reply can arrive before the server checks the heap for that
+	// request. Wait for the check so raising the heap triggers the next one.
+	select {
+	case <-checked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first request did not complete its heap check")
 	}
 	heap.Store(1000)
 	if rep := busy.do(t, "get", "getQvlanList", nil); !rep.OK || string(rep.Data) != vlanJSON {

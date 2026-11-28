@@ -183,6 +183,7 @@ again:
 		s.ipv4 = v4conn
 	}
 	if v6conn != nil {
+		bindPreferredIPv6Interface(v6conn)
 		s.ipv6TxOffload, s.ipv6RxOffload = supportsUDPOffload(v6conn)
 		if runtime.GOOS == "linux" || runtime.GOOS == "android" {
 			v6pc = ipv6.NewPacketConn(v6conn)

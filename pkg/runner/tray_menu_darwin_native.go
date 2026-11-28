@@ -21,6 +21,7 @@ static const CGFloat wtSelInset   = 5;
 static const CGFloat wtSelRadius  = 4;
 static const CGFloat wtStateX     = 13;
 static const CGFloat wtTitleX     = 30.5;
+static const CGFloat wtRootActionTitleX = 39.5;
 static const CGFloat wtTitleRight = 14;
 static const CGFloat wtSwitchW    = 26;
 static const CGFloat wtSwitchH    = 15;
@@ -143,7 +144,7 @@ static NSMenu *wtRootMenu(void);
 			[self setAccessibilityLabel:[NSString stringWithFormat:@"Wantastic, %@, %@", self.statusText ?: @"", [self shownText]]];
 		} else if (self.bound) [self setAccessibilityLabel:[self shownText]];
 		CGFloat w = [self naturalWidth];
-		CGFloat h = self.style == 1 ? 56 : self.style == 2 ? 32 : self.style > 2 ? 38 : wtRowHeight;
+		CGFloat h = self.style == 1 ? 56 : self.style == 2 ? 32 : self.style > 2 ? 30 : wtRowHeight;
 		if (self.image != nil) h += self.image.size.height + 8;
 		if (w > NSWidth(self.frame) || h != NSHeight(self.frame)) [self setFrameSize:NSMakeSize(MAX(w, NSWidth(self.frame)), h)];
 		[self setNeedsDisplay:YES];
@@ -183,7 +184,7 @@ static NSMenu *wtRootMenu(void);
 			icon = [icon imageWithSymbolConfiguration:conf];
 			// Native submenu symbols sit just before wtTitleX. Use the same
 			// column and a smaller glyph so action text never overlaps it.
-			[icon drawInRect:NSMakeRect(19, floor((wtRowHeight - 11) / 2), 11, 11)];
+			[icon drawInRect:NSMakeRect(21.5, floor((wtRowHeight - 11) / 2), 11, 11)];
 		}
 	}
 	CGFloat right = wtTitleRight;
@@ -216,7 +217,8 @@ static NSMenu *wtRootMenu(void);
 		}
 		right += wtTrashSize + 10; // the title never runs under the bin
 	}
-	[[self shownText] drawInRect:NSMakeRect(wtTitleX, y, NSWidth(self.bounds) - wtTitleX - right, h) withAttributes:attrs];
+	CGFloat titleX = self.leadingSymbol.length > 0 && item.menu == wtRootMenu() ? wtRootActionTitleX : wtTitleX;
+	[[self shownText] drawInRect:NSMakeRect(titleX, y, NSWidth(self.bounds) - titleX - right, h) withAttributes:attrs];
 }
 
 // The root rows use the same content hierarchy as macOS's Wi-Fi control:
@@ -258,19 +260,16 @@ static NSMenu *wtRootMenu(void);
 		return;
 	}
 	NSString *symbol = self.style == 3 ? @"network" : self.style == 4 ? @"speedometer" : @"arrow.up.arrow.down";
-	NSColor *iconColor = self.style == 3 ? [NSColor systemBlueColor] : [NSColor tertiaryLabelColor];
-	NSRect disc = NSMakeRect(16, 5, 28, 28);
-	[[iconColor colorWithAlphaComponent:self.style == 3 ? 1 : 0.20] setFill];
-	[[NSBezierPath bezierPathWithOvalInRect:disc] fill];
+	NSColor *iconColor = self.style == 3 ? [NSColor systemBlueColor] : secondary;
 	NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
 	if (icon != nil) {
-		NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightSemibold];
-		if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:self.style == 3 ? [NSColor whiteColor] : secondary]];
+		NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
+		if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:iconColor]];
 		icon = [icon imageWithSymbolConfiguration:conf];
-		[icon drawInRect:NSMakeRect(NSMidX(disc)-7, NSMidY(disc)-7, 14, 14)];
+		[icon drawInRect:NSMakeRect(21.5, floor((NSHeight(bounds)-11)/2), 11, 11)];
 	}
 	NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightMedium], NSForegroundColorAttributeName: item.isEnabled ? primary : secondary, NSParagraphStyleAttributeName: para};
-	[value drawInRect:NSMakeRect(55, 10, NSWidth(bounds)-70, 20) withAttributes:attrs];
+	[value drawInRect:NSMakeRect(wtRootActionTitleX, floor((NSHeight(bounds)-20)/2), NSWidth(bounds)-wtRootActionTitleX-15, 20) withAttributes:attrs];
 }
 
 @end

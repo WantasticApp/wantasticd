@@ -451,7 +451,27 @@ func (c *P2PClient) collectLocalCandidates(port int) []net.UDPAddr {
 		}
 		local = append(local, entry)
 	}
+	if preferred := conn.PreferredIPv6Interface(); preferred != "" {
+		keepIPv6OnInterface(local, preferred)
+	}
 	return filterLocalCandidates(c.getDefaultLocalIP(), c.getDefaultLocalIP6(), local, c.tunName(), port)
+}
+
+// The IPv6 socket is pinned to the route's interface on macOS. Do not spend
+// the two advertised IPv6 slots on global addresses from other interfaces.
+func keepIPv6OnInterface(ifaces []p2pLocalInterface, preferred string) {
+	for i := range ifaces {
+		if ifaces[i].name == preferred {
+			continue
+		}
+		ips := ifaces[i].ips[:0]
+		for _, ip := range ifaces[i].ips {
+			if ip.To4() != nil {
+				ips = append(ips, ip)
+			}
+		}
+		ifaces[i].ips = ips
+	}
 }
 
 func (c *P2PClient) tunName() string {

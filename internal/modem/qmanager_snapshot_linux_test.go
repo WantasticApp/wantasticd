@@ -22,6 +22,7 @@ func TestQManagerSnapshotFreshRegisteredSignal(t *testing.T) {
 	for name, changed := range map[string]string{
 		"unregistered":  strings.Replace(data, `"registered":true`, `"registered":false`, 1),
 		"down":          strings.Replace(data, `"qmi_state":"up"`, `"qmi_state":"down"`, 1),
+		"nr_signal":     strings.Replace(data, `"lte":{`, `"nr":{"rsrp":{"value":-95}},"lte":{`, 1),
 		"missing_value": strings.Replace(data, `"value":-91`, `"value":null`, 1),
 	} {
 		if err := os.WriteFile(path, []byte(changed), 0600); err != nil {
@@ -37,6 +38,19 @@ func TestQManagerSnapshotFreshRegisteredSignal(t *testing.T) {
 	}
 	if _, ok := readQManagerSignalFrom(path, 106); ok {
 		t.Fatal("accepted stale QMI snapshot")
+	}
+}
+
+func TestQManagerSnapshotTargetsBuiltInModem(t *testing.T) {
+	for path, want := range map[string]bool{
+		"rmnet_data1":  true,
+		"/dev/ttyOUT2": true,
+		"/dev/ttyUSB2": false,
+		"wwan0":        false,
+	} {
+		if got := isQManagerModemPath(path); got != want {
+			t.Errorf("isQManagerModemPath(%q) = %v, want %v", path, got, want)
+		}
 	}
 }
 

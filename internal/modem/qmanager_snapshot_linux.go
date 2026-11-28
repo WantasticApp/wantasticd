@@ -33,6 +33,7 @@ type qmanagerSnapshot struct {
 	Data       *struct {
 		Signal struct {
 			LTE *qmanagerSignal `json:"lte"`
+			NR  *qmanagerSignal `json:"nr"`
 		} `json:"signal"`
 	} `json:"data"`
 }
@@ -68,7 +69,8 @@ func readQManagerSignalFrom(path string, uptimeSeconds int64) (SignalQuality, bo
 	var snap qmanagerSnapshot
 	if json.Unmarshal(data, &snap) != nil || snap.Version != 1 || snap.State != "up" ||
 		snap.Mono == nil || snap.Registered == nil || !*snap.Registered || snap.Data == nil ||
-		snap.Data.Signal.LTE == nil || uptimeSeconds < *snap.Mono || uptimeSeconds-*snap.Mono > 5 {
+		snap.Data.Signal.LTE == nil || snap.Data.Signal.NR != nil ||
+		uptimeSeconds < *snap.Mono || uptimeSeconds-*snap.Mono > 5 {
 		return SignalQuality{}, false
 	}
 	lte := snap.Data.Signal.LTE

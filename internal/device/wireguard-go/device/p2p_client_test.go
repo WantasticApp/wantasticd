@@ -639,6 +639,20 @@ func TestPunchRelayJoinsYoungSessionWithSecondNonce(t *testing.T) {
 	}
 }
 
+func TestKeepIPv6OnActiveRouteInterface(t *testing.T) {
+	ifaces := []p2pLocalInterface{
+		{name: "en0", ips: []net.IP{net.ParseIP("192.168.1.4"), net.ParseIP("2001:db8::4")}},
+		{name: "en1", ips: []net.IP{net.ParseIP("192.168.1.5"), net.ParseIP("2001:db8::5")}},
+	}
+	keepIPv6OnInterface(ifaces, "en1")
+	if len(ifaces[0].ips) != 1 || !ifaces[0].ips[0].Equal(net.ParseIP("192.168.1.4")) {
+		t.Fatalf("inactive interface retained IPv6 candidates: %v", ifaces[0].ips)
+	}
+	if len(ifaces[1].ips) != 2 {
+		t.Fatalf("active interface lost candidates: %v", ifaces[1].ips)
+	}
+}
+
 func TestFilterLocalCandidates(t *testing.T) {
 	ifaces := []p2pLocalInterface{
 		{name: "lo0", flags: net.FlagUp | net.FlagLoopback, ips: []net.IP{net.ParseIP("127.0.0.1")}},

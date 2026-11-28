@@ -294,9 +294,10 @@ func (c *atController) GetInfo(devicePath string) (*Info, error) {
 	if lines := at.send("AT+QENG=\"servingcell\""); len(lines) > 0 {
 		c.parseQuectelServingCellInfo(lines, info)
 	}
-	if haveNativeSignal {
-		// QENG still supplies cell identity, but its RF fields can lag the
-		// native sampler. Keep the fresh QMI readings authoritative.
+	if haveNativeSignal && info.Technology != TechNR5G && info.Technology != TechNR5GNSA {
+		// QENG still supplies cell identity. For LTE its RF fields can lag
+		// the native sampler; for NR the QENG readings describe a different
+		// radio and must not be replaced by the LTE anchor's QMI values.
 		info.Signal = nativeSignal
 	}
 	if !haveNativeSignal {
@@ -432,7 +433,7 @@ func hasLTEAndNRCarriers(carriers []CarrierInfo) bool {
 }
 
 func (c *atController) GetSignal(devicePath string) (*SignalQuality, error) {
-	if stableQuectelATBridge() != "" {
+	if isQManagerModemPath(devicePath) {
 		if sig, ok := readQManagerSignal(); ok {
 			return &sig, nil
 		}
@@ -455,6 +456,12 @@ func (c *atController) GetSignal(devicePath string) (*SignalQuality, error) {
 	_, _ = at.sendWithTimeout("AT", time.Second)
 	sig := c.parseSignal(at)
 	return &sig, nil
+}
+
+// QManager can run without the older SimpleAdmin PTY bridge. Its QMI
+// snapshot belongs to the built-in rmnet modem, not an unrelated USB modem.
+func isQManagerModemPath(devicePath string) bool {
+	return devicePath == quectelATBridgePath || strings.HasPrefix(filepath.Base(devicePath), "rmnet")
 }
 
 func (c *atController) Connect(devicePath, apn string) error {

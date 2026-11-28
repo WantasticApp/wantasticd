@@ -13,6 +13,7 @@ const maxExitMenuItems = 20
 
 type exitMenuItem struct {
 	IP      string
+	Name    string
 	Title   string
 	Tooltip string
 	Checked bool
@@ -130,6 +131,7 @@ func exitCandidateItem(c device.ExitCandidate, using string) exitMenuItem {
 	}
 	it := exitMenuItem{
 		IP:      c.IP,
+		Name:    firstNonEmpty(strings.TrimSpace(c.Hostname), c.IP),
 		Title:   label + " · " + strings.Join(tags, ", "),
 		Checked: c.IP == using,
 		Enabled: c.Online && c.Offers != "no",

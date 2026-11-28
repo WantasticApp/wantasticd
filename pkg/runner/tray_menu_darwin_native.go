@@ -27,6 +27,9 @@ static const CGFloat wtSwitchH    = 15;
 // The bin on removable rows, and the strip at the right edge that hits it.
 static const CGFloat wtTrashSize  = 13;
 static const CGFloat wtTrashHit   = 28;
+static const CGFloat wtCardWidth  = 320;
+static const CGFloat wtRootMaxWidth = 340;
+static NSMenu *wtRootMenu(void);
 
 // WTKeepOpenView stands in for a menu item's own drawing so a click runs
 // the item's action and the menu stays open: an ordinary NSMenuItem always
@@ -57,6 +60,10 @@ static const CGFloat wtTrashHit   = 28;
 // minWidth sizes the row for the widest text it will show (its templates),
 // so live values never widen the menu.
 @property (nonatomic) CGFloat minWidth;
+// 1 is the primary control, 2 is the status, 3-5 are compact details.
+@property (nonatomic) int style;
+@property (nonatomic, copy) NSString *statusText;
+@property (nonatomic) int statusTone;
 @end
 
 @implementation WTKeepOpenView
@@ -104,10 +111,11 @@ static const CGFloat wtTrashHit   = 28;
 - (CGFloat)naturalWidth {
 	CGFloat w = ceil([[self shownText] sizeWithAttributes:@{NSFontAttributeName: [self titleFont]}].width) + wtTitleX + wtTitleRight;
 	w = MAX(w, self.minWidth);
+	if (self.style > 0) return wtCardWidth;
 	if (self.isSwitch) w += wtSwitchW + 12;
 	if (self.trash > 0) w += wtTrashHit;
 	if (self.image != nil) w = MAX(w, self.image.size.width + wtTitleX + wtTitleRight);
-	return w;
+	return self.enclosingMenuItem.menu == wtRootMenu() ? MIN(w, wtRootMaxWidth) : w;
 }
 
 // fitWidth gives the row back its natural width. Rows stretch to the menu's
@@ -123,13 +131,16 @@ static const CGFloat wtTrashHit   = 28;
 - (void)sync {
 	NSMenuItem *item = self.enclosingMenuItem;
 	if (item == nil) return;
-	NSString *key = [NSString stringWithFormat:@"%@|%d|%ld|%d|%p|%d", [self shownText], item.isEnabled, (long)item.state, item.isHighlighted, self.image, self.trash];
+	NSString *key = [NSString stringWithFormat:@"%@|%d|%ld|%d|%p|%d|%d|%@|%d", [self shownText], item.isEnabled, (long)item.state, item.isHighlighted, self.image, self.trash, self.style, self.statusText ?: @"", self.statusTone];
 	if (![key isEqualToString:self.drawn]) {
 		self.drawn = key;
 		self.toolTip = self.tip ?: item.toolTip;
-		if (self.bound) [self setAccessibilityLabel:[self shownText]];
+		if (self.style == 1) {
+			[self setAccessibilityRole:NSAccessibilityButtonRole];
+			[self setAccessibilityLabel:[NSString stringWithFormat:@"Wantastic, %@, %@", self.statusText ?: @"", [self shownText]]];
+		} else if (self.bound) [self setAccessibilityLabel:[self shownText]];
 		CGFloat w = [self naturalWidth];
-		CGFloat h = wtRowHeight;
+		CGFloat h = self.style == 1 ? 56 : self.style == 2 ? 32 : self.style > 2 ? 38 : wtRowHeight;
 		if (self.image != nil) h += self.image.size.height + 8;
 		if (w > NSWidth(self.frame) || h != NSHeight(self.frame)) [self setFrameSize:NSMakeSize(MAX(w, NSWidth(self.frame)), h)];
 		[self setNeedsDisplay:YES];
@@ -139,6 +150,10 @@ static const CGFloat wtTrashHit   = 28;
 - (void)drawRect:(NSRect)dirty {
 	NSMenuItem *item = self.enclosingMenuItem;
 	if (item == nil) return;
+	if (self.style > 0) {
+		[self drawCardRow:item];
+		return;
+	}
 	BOOL enabled = item.isEnabled;
 	BOOL selected = enabled && item.isHighlighted;
 	if (selected) {
@@ -187,6 +202,60 @@ static const CGFloat wtTrashHit   = 28;
 		right += wtTrashSize + 10; // the title never runs under the bin
 	}
 	[[self shownText] drawInRect:NSMakeRect(wtTitleX, y, NSWidth(self.bounds) - wtTitleX - right, h) withAttributes:attrs];
+}
+
+// The root rows use the same content hierarchy as macOS's Wi-Fi control:
+// a large title and switch, then quiet status and spacious detail rows.
+- (void)drawCardRow:(NSMenuItem *)item {
+	BOOL selected = item.isEnabled && item.isHighlighted;
+	NSRect bounds = self.bounds;
+	if (selected) {
+		[[[NSColor labelColor] colorWithAlphaComponent:0.08] setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(bounds, 5, 1) xRadius:9 yRadius:9] fill];
+	}
+	NSColor *primary = [NSColor labelColor];
+	NSColor *secondary = [NSColor secondaryLabelColor];
+	NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+	para.lineBreakMode = NSLineBreakByTruncatingTail;
+	NSString *value = [self shownText];
+	if (self.style == 1) {
+		NSDictionary *titleAttrs = @{NSFontAttributeName: [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: primary};
+		NSColor *statusColor = self.statusTone == 2 ? [NSColor systemGreenColor] : self.statusTone == 3 ? [NSColor systemRedColor] : self.statusTone == 1 ? [NSColor systemOrangeColor] : secondary;
+		NSDictionary *subAttrs = @{NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightMedium], NSForegroundColorAttributeName: statusColor, NSParagraphStyleAttributeName: para};
+		[@"Wantastic" drawInRect:NSMakeRect(16, 28, NSWidth(bounds)-90, 24) withAttributes:titleAttrs];
+		[statusColor setFill];
+		[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(17, 15, 7, 7)] fill];
+		[(self.statusText ?: value) drawInRect:NSMakeRect(29, 11, NSWidth(bounds)-102, 16) withAttributes:subAttrs];
+		BOOL on = item.state == NSControlStateValueOn;
+		NSRect track = NSMakeRect(NSWidth(bounds)-58, 16, 44, 26);
+		NSColor *trackColor = on ? [NSColor controlAccentColor] : [[NSColor labelColor] colorWithAlphaComponent:0.20];
+		if (!item.isEnabled) trackColor = [trackColor colorWithAlphaComponent:0.42];
+		[trackColor setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:track xRadius:13 yRadius:13] fill];
+		NSRect knob = NSMakeRect(on ? NSMaxX(track)-23 : NSMinX(track)+3, NSMinY(track)+3, 20, 20);
+		[[NSColor whiteColor] setFill];
+		[[NSBezierPath bezierPathWithOvalInRect:knob] fill];
+		return;
+	}
+	if (self.style == 2) {
+		NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: secondary, NSParagraphStyleAttributeName: para};
+		[value drawInRect:NSMakeRect(17, 7, NSWidth(bounds)-34, 20) withAttributes:attrs];
+		return;
+	}
+	NSString *symbol = self.style == 3 ? @"network" : self.style == 4 ? @"speedometer" : @"arrow.up.arrow.down";
+	NSColor *iconColor = self.style == 3 ? [NSColor systemBlueColor] : [NSColor tertiaryLabelColor];
+	NSRect disc = NSMakeRect(16, 5, 28, 28);
+	[[iconColor colorWithAlphaComponent:self.style == 3 ? 1 : 0.20] setFill];
+	[[NSBezierPath bezierPathWithOvalInRect:disc] fill];
+	NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+	if (icon != nil) {
+		NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightSemibold];
+		if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:self.style == 3 ? [NSColor whiteColor] : secondary]];
+		icon = [icon imageWithSymbolConfiguration:conf];
+		[icon drawInRect:NSMakeRect(NSMidX(disc)-7, NSMidY(disc)-7, 14, 14)];
+	}
+	NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightMedium], NSForegroundColorAttributeName: item.isEnabled ? primary : secondary, NSParagraphStyleAttributeName: para};
+	[value drawInRect:NSMakeRect(55, 10, NSWidth(bounds)-70, 20) withAttributes:attrs];
 }
 
 @end
@@ -394,6 +463,29 @@ void wtSetImage(int menuId, const void *bytes, int length, int points) {
 		}
 		v.image = image;
 		v.drawn = nil;
+		[v sync];
+	});
+}
+
+void wtStyleRow(int menuId, int style) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		wtInit();
+		WTKeepOpenView *v = wtViewFor(menuId);
+		if (v == nil) return;
+		v.style = style;
+		v.drawn = nil;
+		[v sync];
+	});
+}
+
+void wtSetHeroStatus(int menuId, const char *text, int tone) {
+	NSString *s = [NSString stringWithUTF8String:text ?: ""];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		WTKeepOpenView *v = wtViewFor(menuId);
+		if (v == nil || v.style != 1) return;
+		if ([v.statusText isEqualToString:s] && v.statusTone == tone) return;
+		v.statusText = s;
+		v.statusTone = tone;
 		[v sync];
 	});
 }

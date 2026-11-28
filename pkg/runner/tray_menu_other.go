@@ -8,6 +8,10 @@ import (
 	"github.com/getlantern/systray"
 )
 
+func styleDarwinTray(*systray.MenuItem, *systray.MenuItem, *systray.MenuItem, *systray.MenuItem, *systray.MenuItem) {
+}
+func setDarwinTrayStatus(*systray.MenuItem, string, int) {}
+
 // The menu open/close hooks, native switches and large images are macOS
 // only; elsewhere the menu refreshes on its timer. Windows closes the menu on
 // every click, so keep-open rows and switches ask the (patched) menu library

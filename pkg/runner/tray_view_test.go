@@ -49,6 +49,32 @@ func TestDeriveTrayViewStates(t *testing.T) {
 	}
 }
 
+func TestTrayHeroStatus(t *testing.T) {
+	st := &agent.StatusResponse{Running: true, DeviceRunning: true}
+	connected := deriveTrayView(st, gatewayLatency{})
+	if got, tone := trayHeroStatus(connected, st, "", "", ""); got != "Connected" || tone != trayToneConnected {
+		t.Fatalf("connected status = %q, %d", got, tone)
+	}
+	if got, tone := trayHeroStatus(connected, st, T("toggle.disconnecting"), "", ""); got != T("toggle.disconnecting") || tone != trayToneProgress {
+		t.Fatalf("disconnect progress = %q, %d", got, tone)
+	}
+	st.ExitNodeState = &device.ExitNodeStatus{Using: &device.ExitUse{IP: "10.0.0.2", Hostname: "office", State: "pending"}}
+	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "office", "10.0.0.2"); got != "Connecting to office…" || tone != trayToneProgress {
+		t.Fatalf("exit progress = %q, %d", got, tone)
+	}
+	st.ExitNodeState.Using.State = "active"
+	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "office", "10.0.0.2"); got != "Connected to office" || tone != trayToneConnected {
+		t.Fatalf("exit connected = %q, %d", got, tone)
+	}
+	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "other", "10.0.0.3"); got != "Connecting to other…" || tone != trayToneProgress {
+		t.Fatalf("new exit progress = %q, %d", got, tone)
+	}
+	st.DeviceRunning = false
+	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "", ""); got != "Disconnected" || tone != trayToneDisconnected {
+		t.Fatalf("disconnected status = %q, %d", got, tone)
+	}
+}
+
 func TestTrayBytesFormat(t *testing.T) {
 	fs := string(figureSpace)
 	cases := map[uint64]string{

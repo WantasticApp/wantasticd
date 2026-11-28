@@ -113,6 +113,48 @@ type trayView struct {
 	LoginURL string
 }
 
+const (
+	trayToneNeutral = iota
+	trayToneProgress
+	trayToneConnected
+	trayToneDisconnected
+)
+
+// trayHeroStatus is the compact status below the macOS control switch.
+// A running action takes precedence over the last polled daemon state.
+func trayHeroStatus(v trayView, st *agent.StatusResponse, tunnelAction, exitTarget, exitIP string) (string, int) {
+	if exitTarget != "" {
+		if st != nil && st.ExitNodeState != nil && st.ExitNodeState.Using != nil && st.ExitNodeState.Using.IP == exitIP && st.ExitNodeState.Using.State == "active" && v.State == trayExitActive {
+			return T("hero.exit.connected", clip(exitTarget, maxHeaderName)), trayToneConnected
+		}
+		return T("hero.exit.connecting", clip(exitTarget, maxHeaderName)), trayToneProgress
+	}
+	if tunnelAction != "" {
+		return tunnelAction, trayToneProgress
+	}
+	if st != nil && st.ExitNodeState != nil && st.ExitNodeState.Using != nil {
+		u := st.ExitNodeState.Using
+		name := clip(firstNonEmpty(u.Hostname, u.IP), maxHeaderName)
+		if u.State == "active" && v.State == trayExitActive {
+			return T("hero.exit.connected", name), trayToneConnected
+		}
+		if u.State == "pending" || u.State == "standby" {
+			return T("hero.exit.connecting", name), trayToneProgress
+		}
+	}
+	status := strings.TrimLeft(v.Header, "●○ ")
+	switch v.State {
+	case trayConnected, trayExitActive:
+		return status, trayToneConnected
+	case trayDisconnected, trayDaemonDown:
+		return status, trayToneDisconnected
+	case trayNoInternet:
+		return status, trayToneProgress
+	default:
+		return status, trayToneNeutral
+	}
+}
+
 func deriveTrayView(st *agent.StatusResponse, lat gatewayLatency) trayView {
 	v := trayView{State: stateOf(st, lat), ToggleTitle: T("toggle.connect")}
 	switch v.State {

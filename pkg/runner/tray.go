@@ -32,10 +32,24 @@ const (
 // speeds and peer paths look live while the menu is open. Windows redraws the
 // whole open menu for each changed row, so a once-a-second refresh of the
 // speed and latency rows read as flicker there.
-var trayRefresh = map[bool]time.Duration{true: 3 * time.Second, false: time.Second}[runtime.GOOS == "windows"]
+var trayRefresh = func() time.Duration {
+	switch runtime.GOOS {
+	case "darwin":
+		return 500 * time.Millisecond
+	case "windows":
+		return 3 * time.Second
+	default:
+		return time.Second
+	}
+}()
 
 // noticeTTL is how long an action's result stays in the menu.
-const noticeTTL = 20 * time.Second
+var noticeTTL = func() time.Duration {
+	if runtime.GOOS == "darwin" {
+		return 8 * time.Second
+	}
+	return 20 * time.Second
+}()
 
 // livePingEvery is how often peers are pinged while the menu is open (macOS,
 // where the tray sees the menu open); nothing is pinged while it is closed.
@@ -146,9 +160,16 @@ func (n *trayNotice) expire() {
 	defer n.mu.Unlock()
 	if !n.at.IsZero() && time.Since(n.at) > noticeTTL {
 		n.at = time.Time{}
-		setRowText(n.item, T("notice.idle"))
+		setRowText(n.item, noticeIdleText())
 		setRowTip(n.item, "")
 	}
+}
+
+func noticeIdleText() string {
+	if runtime.GOOS == "darwin" {
+		return ""
+	}
+	return T("notice.idle")
 }
 
 func (n *trayNotice) report(okText string, notice string, err error) {
@@ -210,9 +231,19 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 			setTrayIcon(trayDaemonDown)
 			setTrayTooltip("Wantastic")
 
+			// On macOS the primary switch leads the menu like a system
+			// control popover. Other platforms keep their existing order.
+			var mToggle *systray.MenuItem
+			if runtime.GOOS == "darwin" {
+				mToggle = systray.AddMenuItemCheckbox(T("toggle.connect"), T("toggle.tooltip"), false)
+				systray.AddSeparator()
+			}
 			// Status: state, address and live traffic.
 			mHeader := systray.AddMenuItem(T("header.connecting"), T("header.tooltip"))
 			mHeader.Disable()
+			if runtime.GOOS == "darwin" {
+				mHeader.Hide() // the hero already shows the live status
+			}
 			mAddress := systray.AddMenuItem(T("addr.empty"), T("address.tooltip"))
 			mLatency := systray.AddMenuItem(T("latency.empty"), T("latency.tooltip"))
 			mLatency.Disable()
@@ -233,7 +264,9 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 
 			// Controls: the tunnel and exit-node mode, as switches.
 			systray.AddSeparator()
-			mToggle := systray.AddMenuItemCheckbox(T("toggle.connect"), T("toggle.tooltip"), false)
+			if mToggle == nil {
+				mToggle = systray.AddMenuItemCheckbox(T("toggle.connect"), T("toggle.tooltip"), false)
+			}
 			exitMenu := newTrayExitMenu()
 			localAccess := newTrayLocalAccess()
 			accountMenu := newTrayAccountMenu()
@@ -249,7 +282,7 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 			mPingResult := systray.AddMenuItem(T("ping.idle"), "")
 			mPingResult.Disable()
 
-			mNotice := systray.AddMenuItem(T("notice.idle"), "")
+			mNotice := systray.AddMenuItem(noticeIdleText(), "")
 			mNotice.Disable()
 			notice := &trayNotice{item: mNotice}
 			exitMenu.report = notice.report
@@ -298,7 +331,8 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 			bindRow(mPing, T("ping.title"), false, false, T("ping.running"))
 			bindRow(mPingResult, T("ping.idle"), true, false,
 				T("ping.summary", 99, 99, 999.0)+" · 00:00:00", T("ping.none", 99)+" · 00:00:00")
-			bindRow(mNotice, T("notice.idle"), false, false)
+			bindRow(mNotice, noticeIdleText(), false, false)
+			styleDarwinTray(mToggle, mHeader, mAddress, mLatency, mTraffic)
 			bindRow(mDetails, T("details.placeholder"), true, true,
 				T("details.up", "99d23h")+" · "+T("details.server", "255.255.255.255:65535"),
 				T("details.handshake.ago", "99d23h")+" · "+T("details.server", "255.255.255.255:65535"),
@@ -397,6 +431,9 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 					syncPeerMenuGroup(peerMenu, nil)
 				}
 				exitMenu.apply(withExitLatency(deriveExitMenu(st), latency))
+				exitTarget, exitIP := exitMenu.pendingTarget()
+				heroStatus, heroTone := trayHeroStatus(v, st, toggling.Load().(string), exitTarget, exitIP)
+				setDarwinTrayStatus(mToggle, heroStatus, heroTone)
 				localAccess.apply(st)
 				if st != nil && st.Claim == nil {
 					accountMenu.refresh(menuOpen.Load())

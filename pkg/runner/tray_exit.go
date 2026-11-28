@@ -17,10 +17,11 @@ type trayExitMenu struct {
 	use   *systray.MenuItem
 	none  *systray.MenuItem
 
-	mu       sync.Mutex
-	items    []*systray.MenuItem
-	itemIPs  []string
-	offering bool
+	mu        sync.Mutex
+	items     []*systray.MenuItem
+	itemIPs   []string
+	itemNames []string
+	offering  bool
 	// pending is what a running action shows after its item's title
 	// ("switching…"), so progress is visible while the menu stays open.
 	pending  map[*systray.MenuItem]string
@@ -122,6 +123,7 @@ func (m *trayExitMenu) apply(s exitMenuState) {
 		it := m.use.AddSubMenuItemCheckbox("", "", false)
 		m.items = append(m.items, it)
 		m.itemIPs = append(m.itemIPs, "")
+		m.itemNames = append(m.itemNames, "")
 		keepMenuOpen(it)
 		go m.watch(it, func() string { return T("exit.use.pending") }, func() (string, string, error) {
 			m.mu.Lock()
@@ -139,17 +141,32 @@ func (m *trayExitMenu) apply(s exitMenuState) {
 	for i, it := range m.items {
 		if i >= len(s.Items) {
 			m.itemIPs[i] = ""
+			m.itemNames[i] = ""
 			it.Hide()
 			continue
 		}
 		e := s.Items[i]
 		m.itemIPs[i] = e.IP
+		m.itemNames[i] = e.Name
 		setTitle(it, m.title(it, e.Title))
 		setTooltip(it, e.Tooltip)
 		setChecked(it, e.Checked)
 		setEnabled(it, e.Enabled)
 		it.Show()
 	}
+}
+
+// pendingTarget is the destination selected in the menu while the daemon
+// processes a jump. It lets the primary control show progress immediately.
+func (m *trayExitMenu) pendingTarget() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, item := range m.items {
+		if _, pending := m.pending[item]; pending {
+			return m.itemNames[i], m.itemIPs[i]
+		}
+	}
+	return "", ""
 }
 
 func setChecked(it *systray.MenuItem, on bool) {

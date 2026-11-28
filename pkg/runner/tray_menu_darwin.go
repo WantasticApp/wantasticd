@@ -13,6 +13,8 @@ void wtSetImage(int menuId, const void *bytes, int length, int points);
 void wtSetTrash(int menuId, int mode);
 void wtBindText(int menuId, const char *templates, const char *initial, int tabular, int reserve);
 void wtSetText(int menuId, const char *text, const char *tip);
+void wtStyleRow(int menuId, int style);
+void wtSetHeroStatus(int menuId, const char *text, int tone);
 */
 import "C"
 
@@ -128,6 +130,36 @@ func cBool(b bool) C.int {
 	}
 	return 0
 }
+
+// styleDarwinTray uses the native control-center hierarchy for the root
+// status rows. Actions and live values still come from the existing menu.
+func styleDarwinTray(toggle, header, address, latency, traffic *systray.MenuItem) {
+	for _, row := range []struct {
+		item  *systray.MenuItem
+		style int
+	}{
+		{toggle, 1}, {header, 2}, {address, 3}, {latency, 4}, {traffic, 5},
+	} {
+		C.wtStyleRow(C.int(menuItemID(row.item)), C.int(row.style))
+	}
+}
+
+func setDarwinTrayStatus(toggle *systray.MenuItem, status string, tone int) {
+	key := menuTextKey{item: toggle, bound: true, tooltip: true}
+	value := struct {
+		text string
+		tone int
+	}{status, tone}
+	if old, ok := heroStatusCache.Load(key); ok && old == value {
+		return
+	}
+	heroStatusCache.Store(key, value)
+	ct := C.CString(status)
+	defer C.free(unsafe.Pointer(ct))
+	C.wtSetHeroStatus(C.int(menuItemID(toggle)), ct, C.int(tone))
+}
+
+var heroStatusCache sync.Map
 
 // setMenuImage shows png at points x points beside the item's title.
 func setMenuImage(item *systray.MenuItem, png []byte, points int) bool {

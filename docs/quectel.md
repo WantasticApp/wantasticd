@@ -26,6 +26,17 @@ documentation.
 | RAM / swap | approximately 179 MiB RAM and 89 MiB swap |
 | Device binary target | `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0` |
 
+The self-updater needs a registered service so it can restart the new binary
+and verify the replacement process. On the reference systemd image, check
+`systemctl show -p LoadState wantasticd.service` and
+`systemctl is-active wantasticd`. A registered but inactive unit is now started
+by the updater when no manual agent process is running. If the binary was copied
+and launched manually, register and start the service with `install.sh` before
+running `wantasticd update`; the updater
+rejects an unmanaged process before replacing its binary. BusyBox variants
+installed through `install.sh` use `/etc/inittab` respawn, which the updater
+restarts and verifies directly instead of executing the init wrapper twice.
+
 ## Native facilities and precedence
 
 The adaptation must prefer facilities already supplied by the device in this

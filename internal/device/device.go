@@ -42,9 +42,10 @@ type Device struct {
 	bind   *fallbackBind
 	tunDev tun.Device
 
-	mu      sync.RWMutex
-	running bool
-	stopCh  chan struct{}
+	mu          sync.RWMutex
+	running     bool
+	connectedAt time.Time
+	stopCh      chan struct{}
 
 	// Router port mapping for direct P2P (see startPortMapping).
 	portMapCancel context.CancelFunc
@@ -115,6 +116,16 @@ func (d *Device) IsRunning() bool {
 	return d.running
 }
 
+// ConnectedAt returns when the current tunnel came up.
+func (d *Device) ConnectedAt() time.Time {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.running {
+		return time.Time{}
+	}
+	return d.connectedAt
+}
+
 func (d *Device) Start() error {
 	d.mu.Lock()
 	if d.running {
@@ -122,6 +133,7 @@ func (d *Device) Start() error {
 		return nil
 	}
 	d.running = true
+	d.connectedAt = time.Time{}
 	d.mu.Unlock()
 
 	var tunDev tun.Device
@@ -225,6 +237,12 @@ func (d *Device) Start() error {
 	} else {
 		log.Printf("Warning: failed to get IPC state for diagnostics: %v", err)
 	}
+
+	d.mu.Lock()
+	if d.running {
+		d.connectedAt = time.Now()
+	}
+	d.mu.Unlock()
 
 	return nil
 }

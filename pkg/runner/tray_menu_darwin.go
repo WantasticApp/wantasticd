@@ -15,7 +15,7 @@ void wtBindText(int menuId, const char *templates, const char *initial, int tabu
 void wtSetText(int menuId, const char *text, const char *tip);
 void wtStyleRow(int menuId, int style);
 void wtSetHeroStatus(int menuId, const char *text, int tone);
-void wtSetRootSymbol(int menuId, const char *name);
+void wtSetRootSymbol(int menuId, const char *name, int size, int accent);
 */
 import "C"
 
@@ -134,12 +134,12 @@ func cBool(b bool) C.int {
 
 // styleDarwinTray uses the native control-center hierarchy for the root
 // status rows. Actions and live values still come from the existing menu.
-func styleDarwinTray(toggle, header, address, latency, traffic *systray.MenuItem) {
+func styleDarwinTray(toggle, pingResult, address, latency, traffic *systray.MenuItem) {
 	for _, row := range []struct {
 		item  *systray.MenuItem
 		style int
 	}{
-		{toggle, 1}, {header, 2}, {address, 3}, {latency, 4}, {traffic, 5},
+		{toggle, 1}, {pingResult, 2}, {address, 3}, {latency, 4}, {traffic, 5},
 	} {
 		C.wtStyleRow(C.int(menuItemID(row.item)), C.int(row.style))
 	}
@@ -160,10 +160,14 @@ func setDarwinTrayStatus(toggle *systray.MenuItem, status string, tone int) {
 	C.wtSetHeroStatus(C.int(menuItemID(toggle)), ct, C.int(tone))
 }
 
-func setDarwinRootSymbol(item *systray.MenuItem, symbol string) {
+func setDarwinRootSymbol(item *systray.MenuItem, symbol string, size int, accent bool) {
 	name := C.CString(symbol)
 	defer C.free(unsafe.Pointer(name))
-	C.wtSetRootSymbol(C.int(menuItemID(item)), name)
+	blue := C.int(0)
+	if accent {
+		blue = 1
+	}
+	C.wtSetRootSymbol(C.int(menuItemID(item)), name, C.int(size), blue)
 }
 
 var heroStatusCache sync.Map
@@ -232,3 +236,11 @@ func rowsCarryTrash() bool { return true }
 
 // trashMenuIcon is unused on macOS: rows draw the system trash symbol.
 func trashMenuIcon() []byte { return nil }
+
+func setPlatformExitSymbol(item *systray.MenuItem, active bool) {
+	setDarwinRootSymbol(item, "globe", 14, active)
+}
+
+func setPlatformTrayIcons(exit, _, _, _, _, _ *systray.MenuItem) {
+	setPlatformExitSymbol(exit, false)
+}

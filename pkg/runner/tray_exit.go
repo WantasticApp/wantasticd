@@ -30,12 +30,15 @@ type trayExitMenu struct {
 	report func(okText, notice string, err error)
 }
 
-func newTrayExitMenu() *trayExitMenu {
+func newTrayExitMenu(root *systray.MenuItem) *trayExitMenu {
 	m := &trayExitMenu{pending: map[*systray.MenuItem]string{}}
 	// The sharing switch sits in the main menu; the submenu picks the
 	// exit node this device uses.
 	m.offer = systray.AddMenuItemCheckbox(T("exit.offer.title"), "", false)
-	m.root = systray.AddMenuItem(T("exit.off"), T("exit.root.tooltip"))
+	if root == nil {
+		root = systray.AddMenuItem(T("exit.off"), T("exit.root.tooltip"))
+	}
+	m.root = root
 	m.use = m.root
 	m.none = m.use.AddSubMenuItemCheckbox(T("exit.none"), T("exit.none.tooltip"), true)
 	keepMenuOpen(m.none)

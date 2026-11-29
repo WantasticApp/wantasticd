@@ -243,19 +243,15 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 			setTrayIcon(trayDaemonDown)
 			setTrayTooltip("Wantastic")
 
-			// On macOS the primary switch leads the menu like a system
-			// control popover. Other platforms keep their existing order.
-			var mToggle *systray.MenuItem
-			if runtime.GOOS == "darwin" {
-				mToggle = systray.AddMenuItemCheckbox(T("toggle.connect"), T("toggle.tooltip"), false)
-				systray.AddSeparator()
-			}
-			// Status: state, address and live traffic.
+			// Keep the connection and exit controls together above the stats.
+			mToggle := systray.AddMenuItemCheckbox(T("toggle.connect"), T("toggle.tooltip"), false)
 			mHeader := systray.AddMenuItem(T("header.connecting"), T("header.tooltip"))
 			mHeader.Disable()
 			if runtime.GOOS == "darwin" {
-				mHeader.Hide() // the hero already shows the live status
+				mHeader.Hide() // the connection switch already shows the status
 			}
+			mExitRoot := systray.AddMenuItem(T("exit.off"), T("exit.root.tooltip"))
+			systray.AddSeparator()
 			mAddress := systray.AddMenuItem(T("addr.empty"), T("address.tooltip"))
 			mLatency := systray.AddMenuItem(T("latency.empty"), T("latency.tooltip"))
 			mLatency.Disable()
@@ -276,10 +272,7 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 
 			// Controls: the tunnel and exit-node mode, as switches.
 			systray.AddSeparator()
-			if mToggle == nil {
-				mToggle = systray.AddMenuItemCheckbox(T("toggle.connect"), T("toggle.tooltip"), false)
-			}
-			exitMenu := newTrayExitMenu()
+			exitMenu := newTrayExitMenu(mExitRoot)
 			localAccess := newTrayLocalAccess()
 			accountMenu := newTrayAccountMenu()
 
@@ -347,22 +340,22 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 			bindRow(mPingResult, T("ping.idle"), true, false,
 				T("ping.summary", 99, 99, 999.0)+" · 00:00:00", T("ping.none", 99)+" · 00:00:00")
 			bindRow(mNotice, noticeIdleText(), false, false)
-			styleDarwinTray(mToggle, mHeader, mAddress, mLatency, mTraffic)
+			styleDarwinTray(mToggle, mPingResult, mAddress, mLatency, mTraffic)
+			setPlatformTrayIcons(mExitRoot, mAddress, mLatency, mTraffic, localAccess.item, mPing)
 			if runtime.GOOS == "darwin" {
 				for _, row := range []struct {
 					item   *systray.MenuItem
 					symbol string
 				}{
 					{exitMenu.offer, "rectangle.portrait.and.arrow.right"},
-					{exitMenu.root, "network"},
-					{localAccess.item, "network.badge.shield.half.filled"},
+					{localAccess.item, "point.3.connected.trianglepath.dotted"},
 					{accountMenu.root, "person.crop.circle"},
 					{mPeers, "person.2"},
-					{mPing, "waveform.path"},
+					{mPing, "scope"},
 					{mMore, "ellipsis.circle"},
 					{mQuit, "power"},
 				} {
-					setDarwinRootSymbol(row.item, row.symbol)
+					setDarwinRootSymbol(row.item, row.symbol, 11, false)
 				}
 			}
 			bindRow(mDetails, T("details.placeholder"), true, true,
@@ -381,6 +374,8 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 				gwLatencyAt time.Time
 				latency     map[string]agent.PingResult
 				address     string
+				publicIP    trayIPCache
+				exitAccent  bool
 				// toggling is the VPN row's title while a connect or
 				// disconnect runs ("Connecting…"), "" otherwise.
 				toggling atomic.Value
@@ -420,9 +415,20 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 					lastState = v.State
 				}
 				setTrayTooltip(v.Tooltip)
-				setRowText(mHeader, v.Header)
+				header := v.Header
+				if v.State == trayConnected || v.State == trayExitActive {
+					header = trayConnectionTime(header, st, now)
+				}
+				setRowText(mHeader, header)
+				var onlineStatus *agent.StatusResponse
+				if v.State == trayConnected || v.State == trayExitActive {
+					onlineStatus = st
+				}
+				address = publicIP.refresh(ctx, onlineStatus, now, !trayKnowsMenuOpen || menuOpen.Load())
+				if address != "" {
+					v.Address = T("addr", address)
+				}
 				setRowText(mAddress, v.Address)
-				address = strings.TrimPrefix(v.Address, "IP: ")
 				setRowText(mTraffic, v.Traffic)
 				setRowText(mLatency, v.Latency)
 				setRowText(mDetails, firstNonEmpty(v.Details, T("details.placeholder")))
@@ -463,6 +469,11 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 					syncPeerMenuGroup(peerMenu, nil)
 				}
 				exitMenu.apply(withExitLatency(deriveExitMenu(st), latency))
+				activeExit := v.State == trayExitActive
+				if activeExit != exitAccent {
+					exitAccent = activeExit
+					setPlatformExitSymbol(exitMenu.root, activeExit)
+				}
 				localAccess.apply(st)
 				if st != nil && st.Claim == nil {
 					accountMenu.refresh(menuOpen.Load())
@@ -470,6 +481,9 @@ func RunSystray(ctx context.Context, cancel context.CancelFunc) {
 				notice.expire()
 				exitTarget, exitIP := exitMenu.pendingTarget()
 				heroStatus, heroTone := trayHeroStatus(v, st, toggling.Load().(string), exitTarget, exitIP)
+				if heroTone == trayToneConnected {
+					heroStatus = trayConnectionTime(heroStatus, st, now)
+				}
 				if errorText := notice.errorText(); errorText != "" {
 					heroStatus, heroTone = errorText, trayToneDisconnected
 				}

@@ -197,11 +197,7 @@ func deriveTrayView(st *agent.StatusResponse, lat gatewayLatency) trayView {
 		v.ToggleTitle, v.ToggleEnabled = T("toggle.disconnect"), true
 	}
 
-	ip := "—"
-	if len(st.IPs) > 0 {
-		ip = strings.TrimSuffix(st.IPs[0], "/32")
-	}
-	v.Address = T("addr", ip)
+	v.Address = T("addr.empty")
 	v.Traffic = T("traffic", trayBytes(st.RxBytes), trayBytes(st.TxBytes))
 	v.Latency = T("latency.empty")
 	if tunnelUp(v.State) {
@@ -248,33 +244,39 @@ const (
 	figureSpace = '\u2007'
 	// mantissaWidth right-aligns the number so the decimal point and the unit
 	// after it hold their place as the value ticks (e.g. "1.0"→"12.3"→"999.9"
-	// don't shift the second rate ↑). 5 covers "999.9"; the rare "1023.9" just
-	// before a unit rolls over is one wider and simply isn't padded.
+	// don't shift the second rate ↑). 5 covers "999.9".
 	mantissaWidth = 5
 	// maxHeaderName bounds the exit-node name in the header so a long hostname
 	// can't stretch the menu width.
 	maxHeaderName = 24
 )
 
-// trayBytes renders n in binary units (B, KiB, MiB, GiB, …; 1024-based, with
-// the "iB" suffix) for the menu. The mantissa is right-aligned in a fixed
-// figure-space field so the string's width barely changes as the value ticks:
-// within a unit magnitude the trailing part (and any "/s" or second rate)
-// stays put. A change of unit magnitude (B↔KiB↔MiB) still shifts it — that is
-// inherent and infrequent.
+// trayBytes formats agent byte counters in decimal units.
 func trayBytes(n uint64) string {
-	const unit = 1024
-	num, u := fmt.Sprintf("%d", n), "B"
-	if n >= unit {
-		div, exp := uint64(unit), 0
-		for m := n / unit; m >= unit; m /= unit {
-			div *= unit
-			exp++
-		}
-		num = fmt.Sprintf("%.1f", float64(n)/float64(div))
-		u = string("KMGTPE"[exp]) + "iB"
+	const unit = 1000
+	if n < unit {
+		return padLeft(fmt.Sprintf("%d", n), mantissaWidth) + " B"
 	}
-	return padLeft(num, mantissaWidth) + " " + u
+	value := float64(n) / unit
+	suffixes := [...]string{"KB", "MB", "GB", "TB", "PB", "EB"}
+	i := 0
+	for value >= 999.95 && i < len(suffixes)-1 {
+		value /= unit
+		i++
+	}
+	return padLeft(fmt.Sprintf("%.1f", value), mantissaWidth) + " " + suffixes[i]
+}
+
+// trayConnectionTime uses the current tunnel session rather than the daemon's uptime.
+func trayConnectionTime(status string, st *agent.StatusResponse, now time.Time) string {
+	if st == nil || st.TunnelStartedAt <= 0 {
+		return status
+	}
+	elapsed := now.Sub(time.Unix(st.TunnelStartedAt, 0))
+	if elapsed < 0 {
+		return status
+	}
+	return status + "  (" + trayDuration(elapsed) + ")"
 }
 
 // padLeft right-aligns s in a field of w figure spaces; shorter is returned

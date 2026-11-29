@@ -1,3 +1,4 @@
+//go:build windows
 // +build windows
 
 package systray
@@ -192,6 +193,7 @@ type winTray struct {
 	// needed to show the icon correctly when showing a previously hidden menu
 	// item again.
 	menuItemIcons   map[uint32]windows.Handle
+	menuIconBitmaps map[windows.Handle]windows.Handle // source icon -> reusable menu bitmap
 	muMenuItemIcons sync.RWMutex
 	visibleItems    map[uint32][]uint32
 	muVisibleItems  sync.RWMutex
@@ -345,6 +347,7 @@ func (t *winTray) initInstance() error {
 	t.menus = make(map[uint32]windows.Handle)
 	t.menuOf = make(map[uint32]windows.Handle)
 	t.menuItemIcons = make(map[uint32]windows.Handle)
+	t.menuIconBitmaps = make(map[windows.Handle]windows.Handle)
 
 	taskbarEventNamePtr, _ := windows.UTF16PtrFromString("TaskbarCreated")
 	// https://msdn.microsoft.com/en-us/library/windows/desktop/ms644947
@@ -906,13 +909,18 @@ func (item *MenuItem) SetIcon(iconBytes []byte) {
 		return
 	}
 
-	h, err = wt.iconToBitmap(h)
-	if err != nil {
-		log.Errorf("Unable to convert icon to bitmap: %v", err)
-		return
-	}
 	wt.muMenuItemIcons.Lock()
-	wt.menuItemIcons[uint32(item.id)] = h
+	bitmap := wt.menuIconBitmaps[h]
+	if bitmap == 0 {
+		bitmap, err = wt.iconToBitmap(h)
+		if err != nil {
+			wt.muMenuItemIcons.Unlock()
+			log.Errorf("Unable to convert icon to bitmap: %v", err)
+			return
+		}
+		wt.menuIconBitmaps[h] = bitmap
+	}
+	wt.menuItemIcons[uint32(item.id)] = bitmap
 	wt.muMenuItemIcons.Unlock()
 
 	err = wt.addOrUpdateMenuItem(uint32(item.id), item.parentId(), item.title, item.disabled, item.checked)

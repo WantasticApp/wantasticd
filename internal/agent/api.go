@@ -156,10 +156,11 @@ type StatusResponse struct {
 	// Gateway is the network's Wantastic router address inside the tunnel. It
 	// is always reachable (access rules never block it), so the tray measures
 	// latency to it.
-	Gateway    string `json:"gateway,omitempty"`
-	StartedAt  int64  `json:"started_at,omitempty"`
-	UptimeSec  int64  `json:"uptime_sec,omitempty"`
-	AutoUpdate bool   `json:"auto_update"`
+	Gateway         string `json:"gateway,omitempty"`
+	TunnelStartedAt int64  `json:"tunnel_started_at,omitempty"`
+	StartedAt       int64  `json:"started_at,omitempty"`
+	UptimeSec       int64  `json:"uptime_sec,omitempty"`
+	AutoUpdate      bool   `json:"auto_update"`
 	// Claim is set while the device waits to be added to an account (no
 	// login yet); the tray's Log in opens Claim.URL.
 	Claim *ClaimStatus `json:"claim,omitempty"`
@@ -276,6 +277,9 @@ func (s *APIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	status.Gateway = tunnelGateway(s.agent.config.Interface.DNS)
 	if status.DeviceRunning {
+		if started := s.agent.device.ConnectedAt(); !started.IsZero() {
+			status.TunnelStartedAt = started.Unix()
+		}
 		last, age, ok := hubHandshake(status.Peers, time.Now())
 		status.HubLastHandshake, status.HubHandshakeAgeSec, status.HubReachable = last, age, &ok
 	}

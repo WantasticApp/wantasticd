@@ -30,7 +30,7 @@ func TestDeriveExitMenuActive(t *testing.T) {
 		},
 	}}
 	m := deriveExitMenu(st)
-	if m.Header != "Exit node: via mini (direct)" || m.NoneChecked || !m.OfferEnabled || m.OfferChecked {
+	if m.Header != "Exit node: mini (direct)" || m.NoneChecked || !m.OfferEnabled || m.OfferChecked {
 		t.Fatalf("%+v", m)
 	}
 	want := []exitMenuItem{

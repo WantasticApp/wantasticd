@@ -30,7 +30,7 @@ func TestDeriveTrayViewStates(t *testing.T) {
 		},
 	}
 	v := deriveTrayView(up, gatewayLatency{Measured: true, Replied: true, Ms: 23.4})
-	if v.State != trayConnected || v.ToggleTitle != "Disconnect" || v.Address != "IP: 10.255.255.44" {
+	if v.State != trayConnected || v.ToggleTitle != "Disconnect" || v.Address != "IP: —" {
 		t.Fatalf("connected: %+v", v)
 	}
 	wantTraffic := "Traffic: ↓ " + trayBytes(3<<20) + "  ↑ " + trayBytes(1<<20)
@@ -78,25 +78,21 @@ func TestTrayHeroStatus(t *testing.T) {
 func TestTrayBytesFormat(t *testing.T) {
 	fs := string(figureSpace)
 	cases := map[uint64]string{
-		0:             fs + fs + fs + fs + "0 B", // mantissa right-aligned in a 5-wide field
-		512:           fs + fs + "512 B",         // exact bytes, no decimal
-		1023:          fs + "1023 B",             // last byte value before KiB (binary boundary)
-		1024:          fs + fs + "1.0 KiB",       // 1024-based: exactly 1.0 KiB, not "1.0 KB"
-		1536:          fs + fs + "1.5 KiB",       // 1.5 * 1024
-		1 << 20:       fs + fs + "1.0 MiB",       // 1 MiB
-		1 << 30:       fs + fs + "1.0 GiB",       // 1 GiB
-		3<<30 + 1<<29: fs + fs + "3.5 GiB",       // large, multi-GiB
+		0:                          fs + fs + fs + fs + "0 B", // mantissa right-aligned in a 5-wide field
+		512:                        fs + fs + "512 B",         // exact bytes, no decimal
+		999:                        fs + fs + "999 B",
+		1000:                       fs + fs + "1.0 KB",
+		1500:                       fs + fs + "1.5 KB",
+		1_000_000:                  fs + fs + "1.0 MB",
+		1_000_000_000:              fs + fs + "1.0 GB",
+		3_500_000_000:              fs + fs + "3.5 GB",
+		999_999:                    fs + fs + "1.0 MB",
+		2_000_000_000_000:          fs + fs + "2.0 TB",
+		18_000_000_000_000_000_000: fs + "18.0 EB",
 	}
 	for n, want := range cases {
 		if got := trayBytes(n); got != want {
 			t.Errorf("trayBytes(%d) = %q, want %q", n, got, want)
-		}
-	}
-	// Every result ends in a binary unit with the "iB" suffix (never a decimal
-	// "KB"/"MB"), and a rate simply appends "/s" — bytes per second, not bps.
-	for _, n := range []uint64{0, 1024, 1 << 40} {
-		if s := trayBytes(n); !strings.HasSuffix(s, " B") && !strings.Contains(s, "iB") {
-			t.Errorf("trayBytes(%d) = %q: not a binary unit", n, s)
 		}
 	}
 }
@@ -230,5 +226,17 @@ func TestTrayViewHubReachability(t *testing.T) {
 		if v.State == trayNoInternet && !strings.Contains(v.Tooltip, "no internet") {
 			t.Errorf("%s: tooltip %q", c.name, v.Tooltip)
 		}
+	}
+}
+
+func TestTrayConnectionTimeUsesCurrentTunnel(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	st := &agent.StatusResponse{TunnelStartedAt: 6_370, UptimeSec: 999_999}
+	if got := trayConnectionTime("Connected", st, now); got != "Connected  (1h00m)" {
+		t.Fatalf("status = %q", got)
+	}
+	st.TunnelStartedAt = 9_990
+	if got := trayConnectionTime("Connected", st, now); got != "Connected  (10s)" {
+		t.Fatalf("reconnected status = %q", got)
 	}
 }

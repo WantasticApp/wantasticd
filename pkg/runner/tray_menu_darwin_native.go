@@ -21,16 +21,34 @@ static const CGFloat wtSelInset   = 5;
 static const CGFloat wtSelRadius  = 4;
 static const CGFloat wtStateX     = 13;
 static const CGFloat wtTitleX     = 30.5;
-static const CGFloat wtRootActionTitleX = 39.5;
+static const CGFloat wtRootInset = 14;
+static const CGFloat wtRootIconSize = 11;
+static const CGFloat wtRootTitleX = 31;
+static const CGFloat wtHeroSwitchW = 54;
+static const CGFloat wtHeroSwitchH = 24;
 static const CGFloat wtTitleRight = 14;
 static const CGFloat wtSwitchW    = 26;
 static const CGFloat wtSwitchH    = 15;
 // The bin on removable rows, and the strip at the right edge that hits it.
 static const CGFloat wtTrashSize  = 13;
 static const CGFloat wtTrashHit   = 28;
-static const CGFloat wtCardWidth  = 320;
-static const CGFloat wtRootMaxWidth = 340;
+static const CGFloat wtRootMaxWidth = 328;
 static NSMenu *wtRootMenu(void);
+
+// Render the symbol into a colored, non-template image. AppKit applies its
+// own tint to template images in the menu's state column.
+static NSImage *wtMenuSymbol(NSString *name, CGFloat size, NSColor *tint, NSFontWeight weight) {
+	NSImage *symbol = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+	if (symbol == nil) return nil;
+	NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:size weight:weight];
+	symbol = [symbol imageWithSymbolConfiguration:conf];
+	return [NSImage imageWithSize:NSMakeSize(size, size) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+		[symbol drawInRect:rect];
+		[tint setFill];
+		NSRectFillUsingOperation(rect, NSCompositingOperationSourceAtop);
+		return YES;
+	}];
+}
 
 // WTKeepOpenView stands in for a menu item's own drawing so a click runs
 // the item's action and the menu stays open: an ordinary NSMenuItem always
@@ -61,7 +79,7 @@ static NSMenu *wtRootMenu(void);
 // minWidth sizes the row for the widest text it will show (its templates),
 // so live values never widen the menu.
 @property (nonatomic) CGFloat minWidth;
-// 1 is the primary control, 2 is the status, 3-5 are compact details.
+// 1 is the primary control, 2 is the ping result, 3-5 are compact details.
 @property (nonatomic) int style;
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic) int statusTone;
@@ -100,7 +118,7 @@ static NSMenu *wtRootMenu(void);
 - (NSFont *)titleFont {
 	NSFont *f = self.enclosingMenuItem.menu.font;
 	f = f ?: [NSFont menuFontOfSize:0];
-	if (self.tabular) return [NSFont monospacedDigitSystemFontOfSize:f.pointSize weight:NSFontWeightRegular];
+	if (self.tabular && self.enclosingMenuItem.menu != wtRootMenu()) return [NSFont monospacedDigitSystemFontOfSize:f.pointSize weight:NSFontWeightRegular];
 	return f;
 }
 
@@ -113,7 +131,7 @@ static NSMenu *wtRootMenu(void);
 - (CGFloat)naturalWidth {
 	CGFloat w = ceil([[self shownText] sizeWithAttributes:@{NSFontAttributeName: [self titleFont]}].width) + wtTitleX + wtTitleRight;
 	w = MAX(w, self.minWidth);
-	if (self.style > 0) return wtCardWidth;
+	if (self.style > 0) return wtRootMaxWidth;
 	if (self.isSwitch) w += wtSwitchW + 12;
 	if (self.trash > 0) w += wtTrashHit;
 	if (self.image != nil) w = MAX(w, self.image.size.width + wtTitleX + wtTitleRight);
@@ -144,7 +162,7 @@ static NSMenu *wtRootMenu(void);
 			[self setAccessibilityLabel:[NSString stringWithFormat:@"Wantastic, %@, %@", self.statusText ?: @"", [self shownText]]];
 		} else if (self.bound) [self setAccessibilityLabel:[self shownText]];
 		CGFloat w = [self naturalWidth];
-		CGFloat h = self.style == 1 ? 56 : self.style == 2 ? 32 : self.style > 2 ? 30 : wtRowHeight;
+		CGFloat h = self.style == 1 ? 56 : self.style == 2 ? wtRowHeight : self.style > 2 ? 30 : wtRowHeight;
 		if (self.image != nil) h += self.image.size.height + 8;
 		if (w > NSWidth(self.frame) || h != NSHeight(self.frame)) [self setFrameSize:NSMakeSize(MAX(w, NSWidth(self.frame)), h)];
 		[self setNeedsDisplay:YES];
@@ -176,16 +194,9 @@ static NSMenu *wtRootMenu(void);
 		[self.image drawInRect:NSMakeRect(wtTitleX, wtRowHeight, sz.width, sz.height)];
 	}
 	if (self.leadingSymbol.length > 0) {
-		NSImage *icon = [NSImage imageWithSystemSymbolName:self.leadingSymbol accessibilityDescription:nil];
-		if (icon != nil) {
-			NSColor *tint = selected ? [NSColor selectedMenuItemTextColor] : [NSColor secondaryLabelColor];
-			NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
-			if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
-			icon = [icon imageWithSymbolConfiguration:conf];
-			// Native submenu symbols sit just before wtTitleX. Use the same
-			// column and a smaller glyph so action text never overlaps it.
-			[icon drawInRect:NSMakeRect(21.5, floor((wtRowHeight - 11) / 2), 11, 11)];
-		}
+		NSColor *tint = selected ? [NSColor selectedMenuItemTextColor] : color;
+		NSImage *icon = wtMenuSymbol(self.leadingSymbol, wtRootIconSize, tint, NSFontWeightMedium);
+		[icon drawInRect:NSMakeRect(wtRootInset, floor((wtRowHeight - wtRootIconSize) / 2), wtRootIconSize, wtRootIconSize)];
 	}
 	CGFloat right = wtTitleRight;
 	if (self.isSwitch) {
@@ -217,7 +228,7 @@ static NSMenu *wtRootMenu(void);
 		}
 		right += wtTrashSize + 10; // the title never runs under the bin
 	}
-	CGFloat titleX = self.leadingSymbol.length > 0 && item.menu == wtRootMenu() ? wtRootActionTitleX : wtTitleX;
+	CGFloat titleX = item.menu == wtRootMenu() ? (self.leadingSymbol.length > 0 ? wtRootTitleX : wtRootInset) : wtTitleX;
 	[[self shownText] drawInRect:NSMakeRect(titleX, y, NSWidth(self.bounds) - titleX - right, h) withAttributes:attrs];
 }
 
@@ -239,37 +250,32 @@ static NSMenu *wtRootMenu(void);
 		NSDictionary *titleAttrs = @{NSFontAttributeName: [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: primary};
 		NSColor *statusColor = self.statusTone == 2 ? [NSColor systemGreenColor] : self.statusTone == 3 ? [NSColor systemRedColor] : self.statusTone == 1 ? [NSColor systemOrangeColor] : secondary;
 		NSDictionary *subAttrs = @{NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightMedium], NSForegroundColorAttributeName: statusColor, NSParagraphStyleAttributeName: para};
-		[@"Wantastic" drawInRect:NSMakeRect(16, 28, NSWidth(bounds)-90, 24) withAttributes:titleAttrs];
+		[@"Wantastic" drawInRect:NSMakeRect(wtRootInset, 27, NSWidth(bounds)-2*wtRootInset-wtHeroSwitchW-10, 21) withAttributes:titleAttrs];
 		[statusColor setFill];
-		[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(17, 15, 7, 7)] fill];
-		[(self.statusText ?: value) drawInRect:NSMakeRect(29, 11, NSWidth(bounds)-102, 16) withAttributes:subAttrs];
+		[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(wtRootInset+2, 12, 5, 5)] fill];
+		[(self.statusText ?: value) drawInRect:NSMakeRect(wtRootInset+12, 8, NSWidth(bounds)-2*wtRootInset-12, 16) withAttributes:subAttrs];
 		BOOL on = item.state == NSControlStateValueOn;
-		NSRect track = NSMakeRect(NSWidth(bounds)-58, 16, 44, 26);
+		NSRect track = NSMakeRect(NSWidth(bounds)-wtRootInset-wtHeroSwitchW, 22, wtHeroSwitchW, wtHeroSwitchH);
 		NSColor *trackColor = on ? [NSColor controlAccentColor] : [[NSColor labelColor] colorWithAlphaComponent:0.20];
 		if (!item.isEnabled) trackColor = [trackColor colorWithAlphaComponent:0.42];
 		[trackColor setFill];
-		[[NSBezierPath bezierPathWithRoundedRect:track xRadius:13 yRadius:13] fill];
-		NSRect knob = NSMakeRect(on ? NSMaxX(track)-23 : NSMinX(track)+3, NSMinY(track)+3, 20, 20);
+		[[NSBezierPath bezierPathWithRoundedRect:track xRadius:wtHeroSwitchH/2 yRadius:wtHeroSwitchH/2] fill];
+		NSRect knob = NSMakeRect(on ? NSMaxX(track)-34 : NSMinX(track)+2, NSMinY(track)+2, 32, 20);
 		[[NSColor whiteColor] setFill];
-		[[NSBezierPath bezierPathWithOvalInRect:knob] fill];
+		[[NSBezierPath bezierPathWithRoundedRect:knob xRadius:10 yRadius:10] fill];
 		return;
 	}
 	if (self.style == 2) {
-		NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: secondary, NSParagraphStyleAttributeName: para};
-		[value drawInRect:NSMakeRect(17, 7, NSWidth(bounds)-34, 20) withAttributes:attrs];
+		NSDictionary *attrs = @{NSFontAttributeName: [self titleFont], NSForegroundColorAttributeName: [NSColor tertiaryLabelColor], NSParagraphStyleAttributeName: para};
+		[value drawInRect:NSMakeRect(wtRootTitleX, floor((NSHeight(bounds)-20)/2), NSWidth(bounds)-wtRootTitleX-wtTitleRight, 20) withAttributes:attrs];
 		return;
 	}
-	NSString *symbol = self.style == 3 ? @"network" : self.style == 4 ? @"speedometer" : @"arrow.up.arrow.down";
-	NSColor *iconColor = self.style == 3 ? [NSColor systemBlueColor] : secondary;
-	NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
-	if (icon != nil) {
-		NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
-		if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:iconColor]];
-		icon = [icon imageWithSymbolConfiguration:conf];
-		[icon drawInRect:NSMakeRect(21.5, floor((NSHeight(bounds)-11)/2), 11, 11)];
-	}
-	NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightMedium], NSForegroundColorAttributeName: item.isEnabled ? primary : secondary, NSParagraphStyleAttributeName: para};
-	[value drawInRect:NSMakeRect(wtRootActionTitleX, floor((NSHeight(bounds)-20)/2), NSWidth(bounds)-wtRootActionTitleX-15, 20) withAttributes:attrs];
+	NSString *symbol = self.style == 3 ? @"globe" : self.style == 4 ? @"clock" : @"arrow.up.arrow.down";
+	CGFloat iconSize = self.style == 5 ? 14 : wtRootIconSize;
+	NSImage *icon = wtMenuSymbol(symbol, iconSize, primary, NSFontWeightMedium);
+	[icon drawInRect:NSMakeRect(wtRootInset+(wtRootIconSize-iconSize)/2, floor((NSHeight(bounds)-iconSize)/2), iconSize, iconSize)];
+	NSDictionary *attrs = @{NSFontAttributeName: [self titleFont], NSForegroundColorAttributeName: item.isEnabled ? primary : secondary, NSParagraphStyleAttributeName: para};
+	[value drawInRect:NSMakeRect(wtRootTitleX, floor((NSHeight(bounds)-20)/2), NSWidth(bounds)-wtRootTitleX-15, 20) withAttributes:attrs];
 }
 
 @end
@@ -506,7 +512,7 @@ void wtSetHeroStatus(int menuId, const char *text, int tone) {
 
 // Occupy the root menu's reserved icon column. Native submenu items keep
 // AppKit's submenu tracking; custom action rows draw the same symbol in-view.
-void wtSetRootSymbol(int menuId, const char *name) {
+void wtSetRootSymbol(int menuId, const char *name, int size, int accent) {
 	NSString *symbol = [NSString stringWithUTF8String:name ?: ""];
 	dispatch_async(dispatch_get_main_queue(), ^{
 		NSMenu *root = wtRootMenu();
@@ -519,11 +525,8 @@ void wtSetRootSymbol(int menuId, const char *name) {
 			[view sync];
 			return;
 		}
-		NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
-		if (icon == nil) return;
-		NSImageSymbolConfiguration *conf = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightRegular];
-		if (@available(macOS 12.0, *)) conf = [conf configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:[NSColor secondaryLabelColor]]];
-		item.offStateImage = [icon imageWithSymbolConfiguration:conf];
+		NSColor *tint = accent ? [NSColor systemBlueColor] : [NSColor labelColor];
+		item.offStateImage = wtMenuSymbol(symbol, size, tint, NSFontWeightMedium);
 	});
 }
 */

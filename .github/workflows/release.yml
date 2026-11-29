@@ -95,9 +95,14 @@ jobs:
 
       - name: Compress binary
         run: |
-          sudo apt-get update && sudo apt-get install -y upx-ucl
-          BIN=wantasticd
-          upx -9 --best "$BIN" || echo "UPX compression failed for ${{ matrix.goos }}/${{ matrix.goarch }}, continuing without compression"
+          if [ "${{ matrix.goarch }}" = "arm" ]; then
+            # ARM appliances have tight RAM; UPX adds startup decompression
+            # and its best mode stalls releases. The tarball is gzip-compressed.
+            echo "Packaging Linux ARM without UPX"
+          else
+            sudo apt-get update && sudo apt-get install -y upx-ucl
+            upx -9 --best wantasticd || echo "UPX compression failed for ${{ matrix.goos }}/${{ matrix.goarch }}, continuing without compression"
+          fi
 
       - name: Package
         run: |

@@ -6,4 +6,4 @@ import "net"
 
 func PreferredIPv6Interface() string { return "" }
 
-func bindPreferredIPv6Interface(*net.UDPConn) {}
+func bindPreferredIPv6Interface(*net.UDPConn) []byte { return nil }

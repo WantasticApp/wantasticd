@@ -30,15 +30,16 @@ var (
 // methods for sending and receiving multiple datagrams per-syscall. See the
 // proposal in https://github.com/golang/go/issues/45886#issuecomment-1218301564.
 type StdNetBind struct {
-	mu            sync.Mutex // protects all fields except as specified
-	ipv4          *net.UDPConn
-	ipv6          *net.UDPConn
-	ipv4PC        *ipv4.PacketConn // will be nil on non-Linux
-	ipv6PC        *ipv6.PacketConn // will be nil on non-Linux
-	ipv4TxOffload bool
-	ipv4RxOffload bool
-	ipv6TxOffload bool
-	ipv6RxOffload bool
+	mu                sync.Mutex // protects all fields except as specified
+	ipv4              *net.UDPConn
+	ipv6              *net.UDPConn
+	ipv4PC            *ipv4.PacketConn // will be nil on non-Linux
+	ipv6PC            *ipv6.PacketConn // will be nil on non-Linux
+	ipv4TxOffload     bool
+	ipv4RxOffload     bool
+	ipv6TxOffload     bool
+	ipv6RxOffload     bool
+	ipv6SourceControl []byte // macOS source address and interface, set at Open
 
 	// these two fields are not guarded by mu
 	udpAddrPool sync.Pool
@@ -183,7 +184,7 @@ again:
 		s.ipv4 = v4conn
 	}
 	if v6conn != nil {
-		bindPreferredIPv6Interface(v6conn)
+		s.ipv6SourceControl = bindPreferredIPv6Interface(v6conn)
 		s.ipv6TxOffload, s.ipv6RxOffload = supportsUDPOffload(v6conn)
 		if runtime.GOOS == "linux" || runtime.GOOS == "android" {
 			v6pc = ipv6.NewPacketConn(v6conn)
@@ -320,6 +321,7 @@ func (s *StdNetBind) Close() error {
 	s.ipv4RxOffload = false
 	s.ipv6TxOffload = false
 	s.ipv6RxOffload = false
+	s.ipv6SourceControl = nil
 	if err1 != nil {
 		return err1
 	}
@@ -353,6 +355,7 @@ func (s *StdNetBind) Send(bufs [][]byte, endpoint Endpoint) error {
 		is6 = true
 		offload = s.ipv6TxOffload
 	}
+	sourceControl := s.ipv6SourceControl
 	s.mu.Unlock()
 
 	if blackhole {
@@ -401,6 +404,9 @@ retry:
 			(*msgs)[i].Addr = ua
 			(*msgs)[i].Buffers[0] = bufs[i]
 			setSrcControl(&(*msgs)[i].OOB, endpoint.(*StdNetEndpoint))
+			if is6 && len(sourceControl) != 0 {
+				(*msgs)[i].OOB = append((*msgs)[i].OOB, sourceControl...)
+			}
 		}
 		err = s.send(conn, br, (*msgs)[:len(bufs)])
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/ipv6"
 	"golang.org/x/sys/unix"
 )
 
@@ -46,22 +47,43 @@ func parsePreferredIPv6Interface(table string, usable func(string) bool) string 
 	return ""
 }
 
-func bindPreferredIPv6Interface(udp *net.UDPConn) {
+func bindPreferredIPv6Interface(udp *net.UDPConn) []byte {
 	name := PreferredIPv6Interface()
 	if name == "" {
-		return
+		return nil
 	}
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
-		return
+		return nil
 	}
 	raw, err := udp.SyscallConn()
 	if err != nil {
-		return
+		return nil
 	}
 	// The IPv6 socket stays bound to its UDP port; this only selects the
 	// working interface for outbound packets and inbound replies.
 	_ = raw.Control(func(fd uintptr) {
 		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF, iface.Index)
 	})
+	// IPV6_BOUND_IF selects an egress interface, but macOS may still pick a
+	// temporary source address that the remote network cannot return to.
+	// Select a source that we also announce as a direct P2P candidate. Keep
+	// the listener on [::] so it can receive packets for other local addresses.
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return nil
+	}
+	for _, addr := range addrs {
+		ipnet, ok := addr.(*net.IPNet)
+		if !ok || !isPublicIPv6Source(ipnet.IP) {
+			continue
+		}
+		return (&ipv6.ControlMessage{Src: ipnet.IP, IfIndex: iface.Index}).Marshal()
+	}
+	return nil
+}
+
+func isPublicIPv6Source(ip net.IP) bool {
+	ip16 := ip.To16()
+	return ip.To4() == nil && ip16 != nil && ip16[0]&0xe0 == 0x20 // 2000::/3
 }

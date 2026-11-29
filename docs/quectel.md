@@ -26,16 +26,27 @@ documentation.
 | RAM / swap | approximately 179 MiB RAM and 89 MiB swap |
 | Device binary target | `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0` |
 
-The self-updater needs a registered service so it can restart the new binary
-and verify the replacement process. On the reference systemd image, check
-`systemctl show -p LoadState wantasticd.service` and
-`systemctl is-active wantasticd`. A registered but inactive unit is now started
-by the updater when no manual agent process is running. If the binary was copied
-and launched manually, register and start the service with `install.sh` before
-running `wantasticd update`; the updater
-rejects an unmanaged process before replacing its binary. BusyBox variants
-installed through `install.sh` use `/etc/inittab` respawn, which the updater
-restarts and verifies directly instead of executing the init wrapper twice.
+The self-updater restarts a registered service and verifies the replacement
+process. On QTI systemd firmware, check it with
+`systemctl show -p LoadState -p MainPID wantasticd.service`. An updater that
+prints `Binary updated` before refusing an unknown service manager is still
+running the old embedded script. Downloading a newer archive does not replace
+the script while that update is in progress.
+
+From the device console, use the current repository's installer to register
+the existing executable and configuration before retrying:
+
+```sh
+sh install.sh --repair-service --binary /bin/wantasticd
+/bin/wantasticd update
+```
+
+If the agent uses a custom configuration path, set `WANTASTIC_CONFIG` for the
+repair command. The repair leaves the binary and configuration in place. It
+reports a PID if another process is using that binary, so you can stop it via
+its original supervisor or from the console before starting the service.
+BusyBox installs use `/etc/inittab` respawn, which the newer updater verifies
+directly.
 
 ## Native facilities and precedence
 

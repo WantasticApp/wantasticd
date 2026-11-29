@@ -8,6 +8,7 @@
 #   curl -sSL https://get.wantastic.app/install.sh | sh -s -- --token <TOKEN>
 #   curl -sSL https://get.wantastic.app/install.sh | sh -s -- --portal-url https://console.wantastic.app --token <TOKEN>
 #   curl -sSL https://get.wantastic.app/install.sh | sudo sh -s -- --uninstall [--purge]
+#   sh install.sh --repair-service --binary /bin/wantasticd
 #
 # macOS: run with sudo. The daemon runs as a LaunchDaemon; the menu-bar app
 # runs per user as a LaunchAgent (skip it with --no-tray).
@@ -21,6 +22,8 @@ DO_LOGIN=0
 WITH_TRAY=1
 UNINSTALL=0
 PURGE=0
+REPAIR_SERVICE=0
+LOCAL_BINARY=""
 
 LAUNCHD_LABEL="com.wantastic.wantasticd"
 LAUNCHD_PLIST="/Library/LaunchDaemons/${LAUNCHD_LABEL}.plist"
@@ -37,6 +40,7 @@ while [ "$#" -gt 0 ]; do
     --server) INSTALL_SERVER="$2"; shift 2 ;;
     --login)    DO_LOGIN=1; shift ;;
     --no-tray)  WITH_TRAY=0; shift ;;
+    --repair-service) REPAIR_SERVICE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge)    UNINSTALL=1; PURGE=1; shift ;;
     # Install this binary instead of downloading one (the macOS .pkg).
@@ -274,6 +278,23 @@ if [ "$UNINSTALL" = "1" ]; then
   exit 0
 fi
 
+# ── config (never overwritten if it exists) ──────────────────────────────────
+if [ -n "${WANTASTIC_CONFIG:-}" ]; then
+  CONFIG_FILE="$WANTASTIC_CONFIG"
+elif [ -n "${WANTASTIC_CONFIG_DIR:-}" ]; then
+  CONFIG_FILE="${WANTASTIC_CONFIG_DIR%/}/config.conf"
+elif [ "$OS" = "linux" ] && [ -f "/etc/wantastic" ] && [ ! -d "/etc/wantastic" ]; then
+  CONFIG_FILE="/etc/wantastic"
+elif [ "$OS" = "linux" ] && [ -d "/usrdata" ]; then
+  CONFIG_FILE="/usrdata/wantastic/etc/config.conf"
+elif [ "$OS" = "darwin" ]; then
+  CONFIG_FILE="/Library/Application Support/Wantastic/config.conf"
+else
+  CONFIG_FILE="/etc/wantastic/config.conf"
+fi
+
+
+if [ "$REPAIR_SERVICE" = "0" ]; then
 # ── download binary ───────────────────────────────────────────────────────────
 TMP_DIR=$(mktemp -d 2>/dev/null || { mkdir -p /tmp/wantastic_install; printf '/tmp/wantastic_install'; })
 if [ -n "${LOCAL_BINARY:-}" ]; then
@@ -350,21 +371,6 @@ chmod +x "${INSTALL_PATH}.new"
 mv -f "${INSTALL_PATH}.new" "$INSTALL_PATH"
 echo "wantasticd $VERSION installed."
 
-# ── config (never overwritten if it exists) ──────────────────────────────────
-if [ -n "${WANTASTIC_CONFIG:-}" ]; then
-  CONFIG_FILE="$WANTASTIC_CONFIG"
-elif [ -n "${WANTASTIC_CONFIG_DIR:-}" ]; then
-  CONFIG_FILE="${WANTASTIC_CONFIG_DIR%/}/config.conf"
-elif [ "$OS" = "linux" ] && [ -f "/etc/wantastic" ] && [ ! -d "/etc/wantastic" ]; then
-  CONFIG_FILE="/etc/wantastic"
-elif [ "$OS" = "linux" ] && [ -d "/usrdata" ]; then
-  CONFIG_FILE="/usrdata/wantastic/etc/config.conf"
-elif [ "$OS" = "darwin" ]; then
-  CONFIG_FILE="/Library/Application Support/Wantastic/config.conf"
-else
-  CONFIG_FILE="/etc/wantastic/config.conf"
-fi
-
 CONFIG_DIR=$(dirname "$CONFIG_FILE")
 ensure_writable_dir "$CONFIG_DIR"
 quote_sh() {
@@ -417,10 +423,12 @@ else
   echo "Skipping login. Run 'wantasticd login' to authenticate."
 fi
 
+fi # ordinary install, including binary download and login
+
 # ── init system detection ─────────────────────────────────────────────────────
 detect_init() {
-  if [ -d /run/systemd/private ] || \
-     { command -v systemctl >/dev/null 2>&1 && systemctl --version >/dev/null 2>&1; }; then
+  if command -v systemctl >/dev/null 2>&1 &&
+     systemctl show -p Version 2>/dev/null | grep -q "^Version="; then
     echo systemd; return
   fi
   if command -v procd >/dev/null 2>&1 || [ -f /etc/openwrt_release ]; then
@@ -694,6 +702,58 @@ PLIST
     echo "Menu-bar app installed; it starts at the next login."
   fi
 }
+
+# Register an existing agent without using its embedded updater or copying
+# another binary over the one already on the device.
+repair_systemd_service() {
+  if [ "$OS" != "linux" ] || [ "$(id -u)" != "0" ] || [ "$(detect_init)" != "systemd" ]; then
+    echo "Error: --repair-service requires root and a running systemd manager."
+    return 1
+  fi
+  INSTALL_PATH=${LOCAL_BINARY:-$(command -v wantasticd || true)}
+  case "$INSTALL_PATH" in
+    /*/wantasticd) ;;
+    *) echo "Error: supply the existing executable with --binary /absolute/path/wantasticd."; return 1 ;;
+  esac
+  if [ ! -x "$INSTALL_PATH" ] || [ ! -s "$CONFIG_FILE" ]; then
+    echo "Error: expected an executable at $INSTALL_PATH and the existing configuration at $CONFIG_FILE."
+    echo "Set WANTASTIC_CONFIG to the configuration used by the device."
+    return 1
+  fi
+  TARGET_REAL=$(readlink -f "$INSTALL_PATH") || return 1
+  _managed=$(systemctl show -p MainPID wantasticd.service 2>/dev/null | sed -n 's/^MainPID=//p')
+  for _proc in /proc/[0-9]*; do
+    _exe=$(readlink "$_proc/exe" 2>/dev/null || true)
+    case "$_exe" in
+      "$TARGET_REAL"|"$TARGET_REAL (deleted)")
+        _pid=${_proc##*/}
+        if [ "$_pid" != "$_managed" ]; then
+          echo "Error: PID $_pid is running $INSTALL_PATH outside wantasticd.service."
+          echo "Stop the process from the device console or its original supervisor, then retry."
+          return 1
+        fi
+        ;;
+    esac
+  done
+  # Keep an existing unit and its custom configuration.
+  if systemctl show -p LoadState wantasticd.service 2>/dev/null | grep -q '^LoadState=loaded$'; then
+    systemctl enable wantasticd.service
+    systemctl start wantasticd.service
+  else
+    install_service_systemd || return 1
+  fi
+  _managed=$(systemctl show -p MainPID wantasticd.service | sed -n 's/^MainPID=//p')
+  if [ "$(readlink "/proc/$_managed/exe" 2>/dev/null)" != "$TARGET_REAL" ]; then
+    echo "Error: wantasticd.service did not start $INSTALL_PATH. Check systemctl status wantasticd.service."
+    return 1
+  fi
+  echo "Service verified. Run $INSTALL_PATH update to upgrade the existing installation."
+}
+
+if [ "$REPAIR_SERVICE" = "1" ]; then
+  repair_systemd_service
+  exit
+fi
 
 if [ "$OS" = "darwin" ]; then
   INIT_SYS="launchd"

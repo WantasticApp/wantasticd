@@ -63,7 +63,7 @@ func TestTrayHeroStatus(t *testing.T) {
 		t.Fatalf("exit progress = %q, %d", got, tone)
 	}
 	st.ExitNodeState.Using.State = "active"
-	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "office", "10.0.0.2"); got != "Connected to office" || tone != trayToneConnected {
+	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "office", "10.0.0.2"); got != "Connected through office" || tone != trayToneConnected {
 		t.Fatalf("exit connected = %q, %d", got, tone)
 	}
 	if got, tone := trayHeroStatus(deriveTrayView(st, gatewayLatency{}), st, "", "other", "10.0.0.3"); got != "Connecting to other…" || tone != trayToneProgress {
@@ -213,7 +213,7 @@ func TestTrayViewHubReachability(t *testing.T) {
 		{"recovered", status(&yes, 1100, 2, false), replied, trayConnected,
 			"● Connected", "Up 1h01m · server 172.239.44.171:51820", "Latency: 23 ms"},
 		{"recovered via exit", status(&yes, 1100, 2, true), replied, trayExitActive,
-			"● Connected via exit mini", "Up 1h01m · server 172.239.44.171:51820", "Latency: 23 ms"},
+			"● Connected through mini", "Up 1h01m · server 172.239.44.171:51820", "Latency: 23 ms"},
 		// An older daemon does not report reachability: never downgrade on it.
 		{"old daemon", status(nil, 0, 0, false), gatewayLatency{}, trayConnected,
 			"● Connected", "Up 1h01m · server 172.239.44.171:51820", "Latency: —"},

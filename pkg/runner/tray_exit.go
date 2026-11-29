@@ -128,6 +128,7 @@ func (m *trayExitMenu) apply(s exitMenuState) {
 		go m.watch(it, func() string { return T("exit.use.pending") }, func() (string, string, error) {
 			m.mu.Lock()
 			ip := m.itemIPs[idx]
+			name := firstNonEmpty(m.itemNames[idx], ip)
 			m.mu.Unlock()
 			if ip == "" {
 				return "", "", nil
@@ -135,7 +136,7 @@ func (m *trayExitMenu) apply(s exitMenuState) {
 			// A few seconds' wait lets the menu report "active" instead of
 			// "pending" when a direct path is already up.
 			n, err := postControl("/api/exitnode/jumpto?" + url.Values{"ip": {ip}, "wait": {"5000"}}.Encode())
-			return T("exit.use.ok", ip), n, err
+			return T("exit.use.ok", name), n, err
 		})
 	}
 	for i, it := range m.items {

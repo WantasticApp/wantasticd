@@ -1,0 +1,1 @@
+// WantasticTray — see CONTRACT.md

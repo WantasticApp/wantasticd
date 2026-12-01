@@ -1,0 +1,1 @@
+// WantasticControl — see CONTRACT.md

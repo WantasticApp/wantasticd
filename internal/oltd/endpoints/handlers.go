@@ -203,11 +203,16 @@ func getSysStatus(b Backend, _ Params, env *Env) ([]byte, error) {
 	root.AddString("cpuPercent", strconv.FormatUint(uint64(cpuPercent(env)), 10)+"%")
 	root.AddString("memoryPercent", memoryPercent(env)+"%")
 
-	if t1, t2, ok := boardTemps(env); ok {
+	t1, t2, ok1, ok2 := boardTemps(env)
+	if ok1 {
 		root.AddString("temp1value", strconv.FormatFloat(float64(t1)/10.0, 'f', 1, 64))
+	} else {
+		unsupported = append(unsupported, "temp1value")
+	}
+	if ok2 {
 		root.AddString("temp2value", strconv.FormatFloat(float64(t2)/10.0, 'f', 1, 64))
 	} else {
-		unsupported = append(unsupported, "temp1value", "temp2value")
+		unsupported = append(unsupported, "temp2value")
 	}
 	// power_state_get reads i2c 0x53 on a bus taken from a stale register in
 	// the vendor code; not reproduced natively.

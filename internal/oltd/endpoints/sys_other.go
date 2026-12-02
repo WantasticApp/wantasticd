@@ -16,4 +16,4 @@ func uptimeSeconds() (int64, bool) {
 	return int64(time.Since(time.Unix(tv.Unix())).Seconds()), true
 }
 
-func boardTemps(*Env) (int, int, bool) { return 0, 0, false }
+func boardTemps(*Env) (int, int, bool, bool) { return 0, 0, false, false }

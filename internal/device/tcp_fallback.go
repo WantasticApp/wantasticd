@@ -109,7 +109,22 @@ func (b *fallbackBind) setHub(hub netip.AddrPort) {
 		return
 	}
 	b.hub, b.hubEP = hub, ep
-	b.pendingInit, b.useTCP = time.Time{}, false
+	b.resetPathLocked()
+}
+
+// pathChanged forgets what the old network path taught about UDP: the hub
+// link starts over on UDP, and moves to TCP again only if the new path also
+// leaves its handshakes unanswered.
+func (b *fallbackBind) pathChanged() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.resetPathLocked()
+}
+
+// resetPathLocked returns the hub link to UDP with no initiation pending.
+// mu held.
+func (b *fallbackBind) resetPathLocked() {
+	b.pendingInit, b.useTCP, b.lastProbe = time.Time{}, false, time.Time{}
 	b.closeLinkLocked()
 }
 

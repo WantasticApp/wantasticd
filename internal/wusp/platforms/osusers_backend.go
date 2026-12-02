@@ -20,9 +20,11 @@ var (
 )
 
 // osUsersFor returns the platform's account backend, built once. It is nil on
-// a platform with no local-account surface.
+// a platform with no local-account surface, and inside the app extension.
 func (b *hostBackend) osUsersFor() osusers.Backend {
-	if !osUsersSupported || !desktopKind(b.kind) {
+	// The account tools are subprocesses, which the app extension may not
+	// start.
+	if !osUsersSupported || !desktopKind(b.kind) || b.embedded {
 		return nil
 	}
 	osUsersOnce.Do(func() { osUsersBackend = newOSUsersBackend(b.commandRunner) })

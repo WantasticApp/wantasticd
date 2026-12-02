@@ -1,0 +1,332 @@
+package device
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"net/netip"
+	"runtime"
+	"sort"
+	"sync"
+	"sync/atomic"
+
+	"wantastic-agent/internal/exitnode"
+)
+
+// Embedded mode: the engine runs inside an app extension (the macOS packet
+// tunnel provider) that owns the utun and applies addresses, routes and DNS
+// itself. The device then never creates or configures an interface and never
+// runs route, firewall or DNS commands; it records the routes it would have
+// installed, and the extension reads them back through NetworkSettings. Only
+// darwin can switch it on (EnableEmbedded); elsewhere Embedded is always false.
+
+// NetworkSettings is what the host of an embedded engine applies to its
+// tunnel interface (apple/CONTRACT.md A.5).
+type NetworkSettings struct {
+	Addresses      []string `json:"addresses"`
+	MTU            int      `json:"mtu"`
+	IncludedRoutes []string `json:"included_routes"`
+	ExcludedRoutes []string `json:"excluded_routes"`
+	// DefaultRoute is set while an exit node carries this device's internet
+	// traffic (the 0.0.0.0/1 + 128.0.0.0/1 split routes of exit-node mode).
+	DefaultRoute        bool     `json:"default_route"`
+	DNSServers          []string `json:"dns_servers"`
+	DNSMatchDomains     []string `json:"dns_match_domains"`
+	TunnelRemoteAddress string   `json:"tunnel_remote_address"`
+}
+
+// embeddedHost is the embedded-mode state: the host's TUN fd and the routes
+// recorded in place of route commands.
+type embeddedHost struct {
+	tunFD int
+	// onChange is called after the recorded routes changed. It must not block.
+	onChange func()
+
+	mu sync.Mutex
+	// routes are the tunnel routes addRouteOS would have installed: the
+	// server's AllowedIPs, P2P peers and tenant local-access routes.
+	routes map[netip.Prefix]struct{}
+	// exit are the exit-node client routes (see recordExitCmd).
+	exit map[netip.Prefix]exitnode.RouteKind
+
+	// pings are the open DialTunnelPing connections awaiting replies.
+	pings tunnelPings
+}
+
+var embedded atomic.Pointer[embeddedHost]
+
+// errEmbeddedExec is returned for any command the exit-node engine tries to
+// run in embedded mode other than the route changes it records.
+var errEmbeddedExec = errors.New("not available inside the app extension")
+
+// Embedded reports whether the engine runs embedded in an app extension.
+func Embedded() bool { return embedded.Load() != nil }
+
+func newEmbeddedHost(tunFD int, onChange func()) *embeddedHost {
+	return &embeddedHost{
+		tunFD:    tunFD,
+		onChange: onChange,
+		routes:   map[netip.Prefix]struct{}{},
+		exit:     map[netip.Prefix]exitnode.RouteKind{},
+	}
+}
+
+func (h *embeddedHost) changed() {
+	if h.onChange != nil {
+		h.onChange()
+	}
+}
+
+// reset forgets every recorded route; a new tunnel starts from none.
+func (h *embeddedHost) reset() {
+	h.mu.Lock()
+	had := len(h.routes) > 0 || len(h.exit) > 0
+	h.routes = map[netip.Prefix]struct{}{}
+	h.exit = map[netip.Prefix]exitnode.RouteKind{}
+	h.mu.Unlock()
+	if had {
+		h.changed()
+	}
+}
+
+func (h *embeddedHost) addRoute(p netip.Prefix) {
+	p = p.Masked()
+	h.mu.Lock()
+	_, had := h.routes[p]
+	h.routes[p] = struct{}{}
+	h.mu.Unlock()
+	if !had {
+		h.changed()
+	}
+}
+
+func (h *embeddedHost) removeRoute(p netip.Prefix) {
+	p = p.Masked()
+	h.mu.Lock()
+	_, had := h.routes[p]
+	delete(h.routes, p)
+	h.mu.Unlock()
+	if had {
+		h.changed()
+	}
+}
+
+// embeddedUplink stands for the physical uplink in the default route the
+// exit-node engine asks for. The extension cannot read the routing table,
+// and routes excluded from the tunnel leave through whatever uplink the
+// system uses, so the name only marks bypass routes in recordExitCmd.
+const embeddedUplink = "embedded-uplink"
+
+// exitHost is the host the exit-node engine acts on: the real machine, or in
+// embedded mode a recorder that turns its route commands into network
+// settings and runs nothing.
+func (d *Device) exitHost() exitnode.Host {
+	if h := embedded.Load(); h != nil {
+		return exitnode.Host{
+			// The recorder reads the macOS route syntax; embedded mode only
+			// exists on darwin.
+			OS:        "darwin",
+			Run:       h.recordExitCmd,
+			ReadFile:  func(string) ([]byte, error) { return nil, errEmbeddedExec },
+			WriteFile: func(string, []byte) error { return errEmbeddedExec },
+			Exists:    func(string) bool { return false },
+		}
+	}
+	return exitnode.SystemHost(runtime.GOOS)
+}
+
+// recordExitCmd stands in for /sbin/route. "get default" reports
+// embeddedUplink; "add"/"delete" record the route by kind: through the
+// tunnel ("-interface <tun>"), pinned to the uplink (a gateway, or
+// "-interface embedded-uplink") or rejected ("-reject"). Anything else fails.
+func (h *embeddedHost) recordExitCmd(c exitnode.Cmd) ([]byte, error) {
+	a := c.Args
+	if c.Name != "/sbin/route" || len(a) < 3 || a[0] != "-n" {
+		return nil, fmt.Errorf("%s: %w", c, errEmbeddedExec)
+	}
+	if a[1] == "get" && a[2] == "default" {
+		return []byte("   route to: default\ndestination: default\n  interface: " + embeddedUplink + "\n"), nil
+	}
+	if (a[1] != "add" && a[1] != "delete") || len(a) < 4 {
+		return nil, fmt.Errorf("%s: %w", c, errEmbeddedExec)
+	}
+	dst, err := netip.ParsePrefix(a[3])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", c, err)
+	}
+	dst = dst.Masked()
+	rest := a[4:]
+	kind := exitnode.RouteBypass
+	switch {
+	case len(rest) > 0 && rest[len(rest)-1] == "-reject":
+		kind = exitnode.RouteReject
+	case len(rest) == 2 && rest[0] == "-interface" && rest[1] != embeddedUplink:
+		kind = exitnode.RouteTunnel
+	}
+	h.mu.Lock()
+	old, had := h.exit[dst]
+	if a[1] == "add" {
+		h.exit[dst] = kind
+	} else {
+		delete(h.exit, dst)
+	}
+	h.mu.Unlock()
+	if a[1] == "add" && (!had || old != kind) || a[1] == "delete" && had {
+		h.changed()
+	}
+	return nil, nil
+}
+
+// networkChangeMu serialises NetworkChanged: a burst of path updates must
+// not reopen the sockets concurrently.
+var networkChangeMu sync.Mutex
+
+// NetworkChanged reacts to a change of the host's network path (the request
+// op "network.changed", sent by the macOS app extension from NWPathMonitor):
+// the WireGuard sockets are opened again, so the IPv6 socket follows the new
+// uplink (on macOS it is pinned to an interface and a source address), and
+// the hub link goes back to UDP (a TCP fallback chosen on the old path
+// would otherwise hold until its next UDP probe, minutes away); every peer
+// with a session gets a keepalive, so the hub learns the new address now;
+// and P2P gathers and registers its candidates and punches again without
+// waiting for a timer.
+func (d *Device) NetworkChanged() error {
+	networkChangeMu.Lock()
+	defer networkChangeMu.Unlock()
+	wd := d.wg.Load()
+	if wd == nil {
+		return nil // not connected
+	}
+	if d.bind != nil {
+		d.bind.pathChanged()
+	}
+	if err := wd.BindUpdate(); err != nil {
+		// The port may be taken by now; any port beats none (BindUpdate
+		// falls back to a new one after a failure).
+		log.Printf("Network changed: reopening the WireGuard sockets: %v; trying a new port", err)
+		if err := wd.BindUpdate(); err != nil {
+			return fmt.Errorf("reopen the WireGuard sockets: %w", err)
+		}
+	}
+	wd.SendKeepalivesToPeersWithCurrentKeypair()
+	if client := wd.GetP2PClient(); client != nil {
+		client.NetworkChanged()
+	}
+	return nil
+}
+
+// NetworkSettings returns what the host of an embedded engine applies: the
+// configured addresses, MTU and DNS, the tunnel routes recorded so far, and
+// the hub endpoint excluded from the tunnel. Outside embedded mode only the
+// configured part is filled in.
+func (d *Device) NetworkSettings() NetworkSettings {
+	s := NetworkSettings{
+		Addresses:       []string{},
+		IncludedRoutes:  []string{},
+		ExcludedRoutes:  []string{},
+		DNSServers:      []string{},
+		DNSMatchDomains: []string{},
+	}
+	if d == nil || d.config == nil {
+		return s
+	}
+	// A tunnel start lowers the MTU to fit the link to the hub under d.mu;
+	// the host asks from its own thread at any time.
+	d.mu.RLock()
+	cfg := d.config
+	s.MTU = cfg.Interface.MTU
+	for _, a := range cfg.Interface.Addresses {
+		s.Addresses = append(s.Addresses, a.String())
+	}
+	dns := append([]string(nil), cfg.Interface.DNS...)
+	endpoint := cfg.Server.Endpoint
+	d.mu.RUnlock()
+	for _, a := range parseDNSAddrs(dns) {
+		s.DNSServers = append(s.DNSServers, a.String())
+	}
+
+	var included, excluded []netip.Prefix
+	// The tunnel's own UDP to the hub never goes into the tunnel.
+	if a, err := netip.ParseAddr(endpoint); err == nil {
+		a = a.Unmap()
+		s.TunnelRemoteAddress = a.String()
+		excluded = append(excluded, netip.PrefixFrom(a, a.BitLen()))
+	}
+	if h := embedded.Load(); h != nil {
+		h.mu.Lock()
+		for p := range h.routes {
+			included = append(included, p)
+		}
+		for p, kind := range h.exit {
+			switch kind {
+			case exitnode.RouteTunnel:
+				if p.Addr().Is4() && p.Bits() == 1 {
+					s.DefaultRoute = true // 0.0.0.0/1 + 128.0.0.0/1
+				} else {
+					included = append(included, p)
+				}
+			case exitnode.RouteBypass:
+				excluded = append(excluded, p)
+			case exitnode.RouteReject:
+				// Global IPv6 halves: into the tunnel, where no peer owns
+				// them and WireGuard drops them (as on Windows), so IPv6
+				// cannot leak around an IPv4-only exit.
+				included = append(included, p)
+			}
+		}
+		h.mu.Unlock()
+	}
+	s.IncludedRoutes = prefixStrings(withoutCovered(included, excluded))
+	s.ExcludedRoutes = prefixStrings(excluded)
+	return s
+}
+
+// withoutCovered drops each included route that another, wider included
+// route already covers (a P2P peer's /32 inside the tenant prefix), so a new
+// peer does not change the settings the host applies. A route that overlaps
+// an excluded one is kept: there the more specific route decides.
+func withoutCovered(included, excluded []netip.Prefix) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(included))
+	for _, p := range included {
+		if !coveredByWider(p, included) || overlapsAny(p, excluded) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func coveredByWider(p netip.Prefix, ps []netip.Prefix) bool {
+	for _, q := range ps {
+		if q.Bits() < p.Bits() && q.Addr().Is4() == p.Addr().Is4() && q.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+func overlapsAny(p netip.Prefix, ps []netip.Prefix) bool {
+	for _, q := range ps {
+		if q.Overlaps(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// prefixStrings sorts and dedupes prefixes (IPv4 first) as strings.
+func prefixStrings(ps []netip.Prefix) []string {
+	sort.Slice(ps, func(i, j int) bool {
+		if c := ps[i].Addr().Compare(ps[j].Addr()); c != 0 {
+			return c < 0
+		}
+		return ps[i].Bits() < ps[j].Bits()
+	})
+	out := make([]string, 0, len(ps))
+	for i, p := range ps {
+		if i > 0 && p == ps[i-1] {
+			continue
+		}
+		out = append(out, p.String())
+	}
+	return out
+}

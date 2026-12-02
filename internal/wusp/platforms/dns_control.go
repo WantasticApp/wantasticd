@@ -85,6 +85,9 @@ func hostKindSupportsDNSControl(kind Kind) bool {
 }
 
 func (b *hostBackend) setDNSServers(ctx context.Context, value wusp.Value) error {
+	if b.embedded {
+		return fmt.Errorf("%w: the macOS app sets DNS through its tunnel settings", wusp.ErrUSPPathUnsupported)
+	}
 	servers, err := dns.NormalizeServers(valueStringList(value))
 	if err != nil {
 		return err

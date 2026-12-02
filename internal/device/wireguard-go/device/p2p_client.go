@@ -100,6 +100,9 @@ type P2PClient struct {
 	// value when the last RegisterAck arrived.
 	registerSeq  atomic.Uint64
 	lastPeerList atomic.Int64
+	// localCandidates gathers the interface candidates; nil means
+	// collectLocalCandidates (tests replace it).
+	localCandidates func(port int) []net.UDPAddr
 	// spraying admits one port spray at a time (see punchSpray).
 	spraying atomic.Bool
 	// sendBudget paces every punch and spray packet of this agent.
@@ -112,6 +115,11 @@ type P2PClient struct {
 	observedAddr  net.UDPAddr
 	// registered are the candidates last announced to the coordinator.
 	registered []net.UDPAddr
+	// registeredLocal is registered without the extra candidates;
+	// netChangeCandidates is what it was at Start or at the last
+	// NetworkChanged, which compares the two.
+	registeredLocal     []net.UDPAddr
+	netChangeCandidates []net.UDPAddr
 
 	peers    map[uint32]*DiscoveredPeer
 	mu       sync.RWMutex
@@ -354,6 +362,9 @@ func (c *P2PClient) Start() {
 		}
 		c.startWorker(c.maintenanceLoop)
 		c.register()
+		c.mu.Lock()
+		c.netChangeCandidates = append([]net.UDPAddr{}, c.registeredLocal...)
+		c.mu.Unlock()
 	})
 }
 
@@ -696,13 +707,19 @@ func (c *P2PClient) SetExtraCandidates(addrs []net.UDPAddr) {
 	c.reregister.Store(true)
 }
 
-// announcedCandidates is what Register would announce now.
-func (c *P2PClient) announcedCandidates() (candidates []net.UDPAddr, localAddr net.UDPAddr) {
+// announcedCandidates is what Register would announce now; local is the
+// interface candidates alone, without the extra (port-mapped) ones.
+func (c *P2PClient) announcedCandidates() (candidates []net.UDPAddr, localAddr net.UDPAddr, local []net.UDPAddr) {
 	c.device.net.RLock()
 	port := int(c.device.net.port)
 	c.device.net.RUnlock()
 
-	candidates = c.collectLocalCandidates(port)
+	collect := c.localCandidates
+	if collect == nil {
+		collect = c.collectLocalCandidates
+	}
+	candidates = collect(port)
+	local = append([]net.UDPAddr(nil), candidates...)
 	if extra := c.extraCandidates.Load(); extra != nil {
 		for _, candidate := range *extra {
 			appendPunchCandidate(&candidates, candidate, nil)
@@ -713,12 +730,12 @@ func (c *P2PClient) announcedCandidates() (candidates []net.UDPAddr, localAddr n
 	} else {
 		localAddr = net.UDPAddr{IP: net.IPv4zero, Port: port}
 	}
-	return candidates, localAddr
+	return candidates, localAddr, local
 }
 
 func (c *P2PClient) register() {
 	c.reregister.Store(false)
-	candidates, localAddr := c.announcedCandidates()
+	candidates, localAddr, local := c.announcedCandidates()
 	c.mu.Lock()
 	if c.lastRegister.Load() != 0 && !equalUDPAddrs(c.registered, candidates) {
 		// An interface, route or port mapping changed.
@@ -726,6 +743,7 @@ func (c *P2PClient) register() {
 	}
 	c.localAddr = localAddr
 	c.registered = append([]net.UDPAddr(nil), candidates...)
+	c.registeredLocal = local
 	c.registerSeq.Add(1)
 	c.registerAt = time.Now()
 	c.mu.Unlock()
@@ -1383,7 +1401,7 @@ func (c *P2PClient) tryP2PByID(peerID uint32) bool {
 	c.mu.RUnlock()
 	changed := c.reregister.Load()
 	if !changed && !awaitingAck {
-		candidates, _ := c.announcedCandidates()
+		candidates, _, _ := c.announcedCandidates()
 		c.mu.RLock()
 		changed = !equalUDPAddrs(candidates, c.registered)
 		c.mu.RUnlock()

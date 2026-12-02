@@ -119,8 +119,11 @@ func (a *Agent) Start(ctx context.Context) error {
 		log.Printf("Local access enabled for tenant routes: %v", localAccessRoutes)
 	}
 
+	// Embedded in an app extension the host updates the app; the engine
+	// never replaces itself.
+	autoUpdate := a.config.AutoUpdate && !device.Embedded()
 	workerCount := 3 // HealthCheck + DNSCheck + account claims
-	if a.config.AutoUpdate {
+	if autoUpdate {
 		workerCount++
 	}
 	if a.usp != nil {
@@ -140,15 +143,19 @@ func (a *Agent) Start(ctx context.Context) error {
 		a.startLocalAccessAdvertiser(workerCtx, localAccessRoutes)
 	}
 
-	if a.config.AutoUpdate {
+	if autoUpdate {
 		log.Println("Auto-update enabled")
 		go a.runUpdateChecker(workerCtx)
 	} else {
 		log.Println("Auto-update disabled")
 	}
 
-	if err := a.apiServer.Start(); err != nil {
-		log.Printf("Warning: failed to start local IPC API: %v", err)
+	// Embedded, the host serves the API in-process (LocalAPI); no listener
+	// or port file.
+	if !device.Embedded() {
+		if err := a.apiServer.Start(); err != nil {
+			log.Printf("Warning: failed to start local IPC API: %v", err)
+		}
 	}
 
 	return nil
@@ -348,6 +355,11 @@ func (a *Agent) runDNSCheck(ctx context.Context) {
 	// netstack resolves with them itself.
 	if a.device.UsesNetstack() {
 		log.Printf("DNS: host resolver left unchanged (userspace netstack; tunnel DNS %v is used inside the netstack only)", a.config.Interface.DNS)
+		return
+	}
+	// Embedded in an app extension, the host applies the tunnel DNS with its
+	// network settings.
+	if device.Embedded() {
 		return
 	}
 

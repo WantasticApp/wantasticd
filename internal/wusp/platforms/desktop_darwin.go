@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,6 +24,11 @@ const macSlowRefresh = 5 * time.Minute
 
 type macProbe struct {
 	run CommandRunner
+	// inProcess reads only what needs no subprocess (inside the app
+	// extension): sysctl, interface ioctls and the interface MIB. The
+	// hardware overview, serial number, computer name, network-time
+	// setting and Wi-Fi details have no such source and are left out.
+	inProcess bool
 
 	mu       sync.Mutex
 	hw       macHardwareOverview
@@ -35,6 +41,8 @@ type macProbe struct {
 }
 
 func newDesktopProbe(run CommandRunner) desktopProbe { return &macProbe{run: run} }
+
+func newEmbeddedDesktopProbe() desktopProbe { return &macProbe{run: refuseCommand, inProcess: true} }
 
 func (p *macProbe) output(ctx context.Context, timeout time.Duration, name string, args ...string) string {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -53,11 +61,15 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 	slow := time.Since(p.slowAt) > macSlowRefresh
 	// Read once; a Mac (or VM) that reports no model retries only with the
 	// slow refresh, not on every collect.
-	if !p.hwDone || slow && p.hw.MachineModel == "" {
+	if !p.inProcess && (!p.hwDone || slow && p.hw.MachineModel == "") {
 		p.hw = parseSPHardware([]byte(p.output(ctx, 10*time.Second, "system_profiler", "SPHardwareDataType", "-json")))
 		p.hwDone = true
 	}
-	if slow {
+	if slow && p.inProcess {
+		p.ports = macWiFiPorts()
+		p.servers = parseNTPConfServers(readTextFile("/etc/ntp.conf"))
+		p.slowAt = time.Now()
+	} else if slow {
 		p.ports = parseHardwarePorts(p.output(ctx, 5*time.Second, "networksetup", "-listallhardwareports"))
 		p.computer = p.output(ctx, 3*time.Second, "scutil", "--get", "ComputerName")
 		switch out := strings.ToLower(p.output(ctx, 10*time.Second, "systemsetup", "-getusingnetworktime")); {
@@ -104,15 +116,22 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 	if tv, err := unix.SysctlTimeval("kern.boottime"); err == nil && tv.Sec > 0 {
 		snap.UptimeSeconds = int64(time.Since(time.Unix(tv.Sec, int64(tv.Usec)*1000)).Seconds())
 	}
-	if pageSize, freePages := parseVMStat(p.output(ctx, 3*time.Second, "vm_stat")); pageSize > 0 {
+	if p.inProcess {
+		snap.MemFreeKiB = macFreeMemoryKiB()
+	} else if pageSize, freePages := parseVMStat(p.output(ctx, 3*time.Second, "vm_stat")); pageSize > 0 {
 		snap.MemFreeKiB = pageSize * freePages / 1024
 	}
 	if target, err := os.Readlink("/etc/localtime"); err == nil {
 		snap.TimeZone = zoneFromLocaltime(target)
 	}
 
-	counters := parseNetstatIBN(p.output(ctx, 5*time.Second, "netstat", "-ibn"))
 	ifaces, _ := net.Interfaces()
+	var counters map[string]desktopCounters
+	if p.inProcess {
+		counters = macInterfaceCounters(ifaces)
+	} else {
+		counters = parseNetstatIBN(p.output(ctx, 5*time.Second, "netstat", "-ibn"))
+	}
 	for _, iface := range ifaces {
 		info := desktopInterface{
 			Wireless: p.ports[iface.Name] == "Wi-Fi",
@@ -123,8 +142,106 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 		}
 		snap.Interfaces[iface.Name] = info
 	}
-	snap.WiFi = p.wifi(ctx, ifaces)
+	if !p.inProcess {
+		snap.WiFi = p.wifi(ctx, ifaces)
+	}
 	return snap
+}
+
+// macWiFiPorts is parseHardwarePorts without networksetup: the en*
+// interfaces whose functional type (SIOCGIFFUNCTIONALTYPE, what ifconfig -v
+// reports as "type: Wi-Fi") is infrastructure Wi-Fi. awdl, llw, ap and
+// tunnels riding on Wi-Fi report Wi-Fi types too but are no Wi-Fi port.
+func macWiFiPorts() map[string]string {
+	ports := map[string]string{}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ports
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		return ports
+	}
+	defer unix.Close(fd)
+	for _, iface := range ifaces {
+		if strings.HasPrefix(iface.Name, "en") && macFunctionalType(fd, iface.Name) == ifrTypeFunctionalWiFiInfra {
+			ports[iface.Name] = "Wi-Fi"
+		}
+	}
+	return ports
+}
+
+const (
+	// siocGIFFunctionalType is SIOCGIFFUNCTIONALTYPE, _IOWR('i', 173,
+	// struct ifreq), from <sys/sockio.h>.
+	siocGIFFunctionalType      = 0xc02069ad
+	ifrTypeFunctionalWiFiInfra = 3 // IFRTYPE_FUNCTIONAL_WIFI_INFRA
+)
+
+func macFunctionalType(fd int, name string) uint32 {
+	var req [32]byte // struct ifreq: the name, then a 16-byte union
+	if len(name) >= unix.IFNAMSIZ {
+		return 0
+	}
+	copy(req[:unix.IFNAMSIZ], name)
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), siocGIFFunctionalType, uintptr(unsafe.Pointer(&req[0]))); errno != 0 {
+		return 0
+	}
+	return *(*uint32)(unsafe.Pointer(&req[unix.IFNAMSIZ]))
+}
+
+// macFreeMemoryKiB is vm_stat's "Pages free" in KiB, from sysctl.
+func macFreeMemoryKiB() uint64 {
+	free, err := unix.SysctlUint32("vm.page_free_count")
+	if err != nil {
+		return 0
+	}
+	pageSize, err := unix.SysctlUint32("vm.pagesize")
+	if err != nil || pageSize == 0 {
+		return 0
+	}
+	return uint64(free) * uint64(pageSize) / 1024
+}
+
+// macInterfaceCounters is parseNetstatIBN without netstat: the same if_data64
+// counters netstat -ibn prints, read per interface from the interface MIB
+// (net.link.generic.system.ifdata.<index>.general). The routing socket's
+// interface list carries them too, but there the byte counts are rounded
+// and cut to 32 bits for unprivileged readers.
+func macInterfaceCounters(ifaces []net.Interface) map[string]desktopCounters {
+	counters := make(map[string]desktopCounters, len(ifaces))
+	for _, iface := range ifaces {
+		if c, ok := macIfData(iface.Index); ok {
+			counters[iface.Name] = c
+		}
+	}
+	return counters
+}
+
+// ifmibDataOffset is where if_data64 starts in struct ifmibdata
+// (<net/if_mib.h>): the name, then nine u_int.
+const ifmibDataOffset = unix.IFNAMSIZ + 9*4
+
+func macIfData(index int) (desktopCounters, bool) {
+	// net.link.generic (CTL_NET, PF_LINK, NETLINK_GENERIC), then
+	// IFMIB_IFDATA, the interface index and IFDATA_GENERAL.
+	b, err := unix.SysctlRaw("net.link.generic", 2, index, 1)
+	if err != nil {
+		return desktopCounters{}, false
+	}
+	return parseIfmibData(b)
+}
+
+func parseIfmibData(b []byte) (desktopCounters, bool) {
+	if len(b) < ifmibDataOffset+int(unsafe.Sizeof(unix.IfData64{})) {
+		return desktopCounters{}, false
+	}
+	var d unix.IfData64
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&d)), unsafe.Sizeof(d)), b[ifmibDataOffset:])
+	return desktopCounters{
+		PacketsReceived: d.Ipackets, ErrorsReceived: d.Ierrors, BytesReceived: d.Ibytes,
+		PacketsSent: d.Opackets, ErrorsSent: d.Oerrors, BytesSent: d.Obytes,
+	}, true
 }
 
 // wifi reads the Wi-Fi adapters. wdutil describes the primary one; any other

@@ -188,3 +188,88 @@ func TestPeerTrafficStaysOnUDP(t *testing.T) {
 		t.Fatal("peer endpoint taken for the hub")
 	}
 }
+
+// A network change puts the hub link back on UDP: the next initiation to
+// the hub goes over UDP even though the old path had moved it to TCP, and an
+// initiation left unanswered on the old path does not count on the new one.
+func TestPathChangeReturnsHubLinkToUDP(t *testing.T) {
+	oldPort, oldAfter, oldProbe, oldBackoff := tcpFallbackPort, tcpFallbackAfter, tcpUDPProbeEvery, tcpRedialBackoff
+	t.Cleanup(func() {
+		tcpFallbackPort, tcpFallbackAfter, tcpUDPProbeEvery, tcpRedialBackoff = oldPort, oldAfter, oldProbe, oldBackoff
+	})
+	// No balancer listens: on TCP, packets to the hub never reach its UDP port.
+	tcpFallbackAfter, tcpUDPProbeEvery, tcpRedialBackoff = 50*time.Millisecond, time.Hour, time.Hour
+	tcpFallbackPort = 9
+
+	hubUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hubUDP.Close()
+	hub := hubUDP.LocalAddr().(*net.UDPAddr).AddrPort()
+	hub = netip.AddrPortFrom(hub.Addr().Unmap(), hub.Port())
+
+	b := newFallbackBind(conn.NewStdNetBind())
+	if _, _, err := b.Open(0); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	b.setHub(hub)
+	ep, err := b.ParseEndpoint(hub.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	readInit := func() bool {
+		buf := make([]byte, 2048)
+		_ = hubUDP.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		n, _, err := hubUDP.ReadFromUDP(buf)
+		return err == nil && wgMessageType(buf[:n]) == wgMessageInitiation
+	}
+
+	// The old path: initiations go unanswered and the link moves to TCP.
+	if err := b.Send([][]byte{wgPacket(1, 148)}, ep); err != nil {
+		t.Fatal(err)
+	}
+	if !readInit() {
+		t.Fatal("the first initiation did not go over UDP")
+	}
+	time.Sleep(80 * time.Millisecond)
+	if err := b.Send([][]byte{wgPacket(1, 148)}, ep); err != nil {
+		t.Fatal(err)
+	}
+	if !b.usingTCP() {
+		t.Fatal("not on TCP after unanswered handshakes")
+	}
+	if readInit() {
+		t.Fatal("an initiation went over UDP while on TCP")
+	}
+
+	// The path changes; the bind is reopened as BindUpdate does.
+	b.pathChanged()
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.Open(0); err != nil {
+		t.Fatal(err)
+	}
+	if b.usingTCP() {
+		t.Fatal("still on TCP after the path changed")
+	}
+	if err := b.Send([][]byte{wgPacket(1, 148)}, ep); err != nil {
+		t.Fatal(err)
+	}
+	if b.usingTCP() || !readInit() {
+		t.Fatal("the first initiation on the new path did not go over UDP")
+	}
+
+	// An initiation pending since the old path does not move the new one to
+	// TCP at once.
+	time.Sleep(80 * time.Millisecond)
+	b.pathChanged()
+	if err := b.Send([][]byte{wgPacket(1, 148)}, ep); err != nil {
+		t.Fatal(err)
+	}
+	if b.usingTCP() || !readInit() {
+		t.Fatal("an initiation left over from the old path moved the new one to TCP")
+	}
+}

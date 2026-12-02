@@ -1,4 +1,4 @@
-package main
+package embedcore
 
 import (
 	"context"
@@ -111,7 +111,7 @@ func TestEmbeddedEngine(t *testing.T) {
 
 	accountConfig := func(priv [32]byte, addr string) map[string]any {
 		return map[string]any{
-			"device_id":   "applecore-test",
+			"device_id":   "embedcore-test",
 			"private_key": base64.StdEncoding.EncodeToString(priv[:]),
 			"server": map[string]any{
 				"endpoint":             "127.0.0.1",

@@ -3,11 +3,8 @@
 package device
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"log"
-	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -18,83 +15,13 @@ import (
 	"wantastic-agent/internal/device/wireguard-go/tun"
 )
 
-// EnableEmbedded switches the device package to embedded mode on tunFD, an
-// open utun owned by the host (the packet tunnel provider). The fd stays the
-// host's: each tunnel start works on a duplicate. onChange runs whenever
-// NetworkSettings may have changed, sometimes with device locks held, so it
-// must only signal (never block or call back into the device).
-func EnableEmbedded(tunFD int, onChange func()) error {
-	if tunFD < 0 {
-		return fmt.Errorf("invalid tun fd %d", tunFD)
-	}
-	if !embedded.CompareAndSwap(nil, newEmbeddedHost(tunFD, onChange)) {
-		return errors.New("embedded mode is already on")
-	}
-	// P2P candidate collection reads the IPv6 default route without netstat.
-	conn.SetInProcessRoutes(true)
-	return nil
-}
+// embeddedTUNSwaps is false: the macOS and iOS hosts keep one utun for the
+// whole session and apply changed settings to it live.
+const embeddedTUNSwaps = false
 
-// DisableEmbedded leaves embedded mode. Call it after the device stopped.
-func DisableEmbedded() {
-	embedded.Store(nil)
-	conn.SetInProcessRoutes(false)
-}
-
-// startEmbeddedTUN is startTUNMode for embedded mode: the host's utun instead
-// of a new interface, and nothing configured on it (the host applies
-// NetworkSettings).
-func (d *Device) startEmbeddedTUN(h *embeddedHost) (tun.Device, error) {
-	h.reset()
-	dev, name, err := openEmbeddedTUN(h.tunFD, d.config.Interface.MTU)
-	if err != nil {
-		return nil, err
-	}
-	d.nativeTun = dev
-	d.exitGuard.setTenant(d.config.Interface.Addresses, d.config.Server.AllowedIPs)
-	d.mu.Lock()
-	d.tunName = name
-	d.mu.Unlock()
-	if name == "" {
-		name = "no interface name"
-	}
-	log.Printf("Embedded TUN up on fd %d (%s), mtu %d", h.tunFD, name, d.config.Interface.MTU)
-	return &embeddedTUN{exitGuardTUN: exitGuardTUN{Device: dev, guard: d.exitGuard}, pings: &h.pings}, nil
-}
-
-// embeddedTUN is the exit guard's TUN plus the core's own pings: echo
-// replies to DialTunnelPing connections are taken off the write path and
-// never reach the host's fd.
-type embeddedTUN struct {
-	exitGuardTUN
-	pings *tunnelPings
-}
-
-func (t *embeddedTUN) Write(bufs [][]byte, offset int) (int, error) {
-	keep := bufs[:0:0]
-	taken := false
-	for i, b := range bufs {
-		if len(b) > offset && t.pings.take(b[offset:]) {
-			if !taken {
-				taken = true
-				keep = append(make([][]byte, 0, len(bufs)), bufs[:i]...)
-			}
-			continue
-		}
-		if taken {
-			keep = append(keep, b)
-		}
-	}
-	if !taken {
-		return t.exitGuardTUN.Write(bufs, offset)
-	}
-	if len(keep) > 0 {
-		if _, err := t.exitGuardTUN.Write(keep, offset); err != nil {
-			return 0, err
-		}
-	}
-	return len(bufs), nil
-}
+// embeddedRoutesInProcess has P2P candidate collection read the IPv6
+// default route without netstat while embedded.
+func embeddedRoutesInProcess(on bool) { conn.SetInProcessRoutes(on) }
 
 // openEmbeddedTUN opens a tun.Device on a duplicate of fd, so closing the
 // device (disconnect, account switch) leaves the host's fd open for the next
@@ -130,15 +57,9 @@ func openEmbeddedTUN(fd, mtu int) (tun.Device, string, error) {
 }
 
 func dupTUNFile(fd int) (*os.File, error) {
-	nfd, err := unix.Dup(fd)
+	nfd, err := dupTUNFD(fd)
 	if err != nil {
-		return nil, fmt.Errorf("dup tun fd %d: %w", fd, err)
-	}
-	unix.CloseOnExec(nfd)
-	// Non-blocking, so the runtime poller owns it and Close ends a pending Read.
-	if err := unix.SetNonblock(nfd, true); err != nil {
-		unix.Close(nfd)
-		return nil, fmt.Errorf("tun fd %d: set non-blocking: %w", fd, err)
+		return nil, err
 	}
 	return os.NewFile(uintptr(nfd), "utun"), nil
 }
@@ -214,19 +135,4 @@ func (t *fdTUN) Close() error {
 		close(t.events)
 	})
 	return err
-}
-
-// recordRouteOS records a route change in embedded mode and reports whether
-// it did (false: not embedded, run the OS command).
-func recordRouteOS(prefix netip.Prefix, add bool) bool {
-	h := embedded.Load()
-	if h == nil {
-		return false
-	}
-	if add {
-		h.addRoute(prefix)
-	} else {
-		h.removeRoute(prefix)
-	}
-	return true
 }

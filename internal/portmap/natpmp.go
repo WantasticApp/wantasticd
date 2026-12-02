@@ -4,9 +4,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"time"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 // NAT-PMP (RFC 6886): ask the gateway on UDP 5351 to forward an external UDP
@@ -20,7 +21,9 @@ var errNATPMPUnsupported = errors.New("gateway does not answer NAT-PMP")
 // natpmpExchange sends req to the gateway and returns the response, retrying
 // with the RFC's doubling timeout (250ms, 500ms).
 func natpmpExchange(gateway netip.Addr, req []byte, wantOp byte) ([]byte, error) {
-	conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(gateway, natpmpPort)))
+	// Protected: the gateway is asked on the host's network, never through
+	// an app's VPN (Android).
+	conn, err := sockprotect.Dialer(nil).Dial("udp4", netip.AddrPortFrom(gateway, natpmpPort).String())
 	if err != nil {
 		return nil, err
 	}

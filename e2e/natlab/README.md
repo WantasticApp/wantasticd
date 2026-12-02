@@ -43,6 +43,7 @@ Results go to `results/<timestamp>-<label>/`:
 | `matrix.sh` | Runs pairs of profiles × N trials in parallel; writes jsonl/csv/md. |
 | `gates.sh` | Design §7 gates as PASS/FAIL. |
 | `d5.sh` | Owner decision D5: double-block sweep with the model beside each measurement. |
+| `classify.sh` | Phase 2 classification gate with wantasticd's real classifier (see (c) below). |
 | `tool/` | `natlab` binary: its own `go.mod`, standard library only, never imported by wantasticd. |
 
 ## Topology
@@ -126,6 +127,32 @@ NATLAB_CLIENT_A="/natlab/bin/natlab wrap-p2p-peer" NATLAB_CLIENT_B="/natlab/bin/
 ```
 
 The adapter learns the reflexive address the way today's hub does: one observer request from the exact listen port before the WireGuard bind takes it. It then starts `netns-p2p-peer`, swaps keys through the coordinator, POSTs the PunchRelay to the peer's `/relay`, and polls `/status` for `direct`. Packets are counted on the wire (nft counter on the client's UDP egress, observers excluded), so the comparison with the bench is fair. Until wantasticd has the Phase 2 observers, only today's legacy logic is exercised. Any other binary can be plugged in the same way through a small adapter that speaks the JSON-lines protocol above.
+
+### (c) Phase 2 classification with the real client — `natlab.sh classify`
+
+```sh
+./natlab.sh classify-bin            # go test -c of internal/device/wireguard-go/device for linux
+./natlab.sh classify 6              # 16 profiles x 6 trials; or: classify 24 sym21k seq:noise=20
+```
+
+`classify.sh` builds each profile on side A (side B is unused), runs the coordinator in the core
+namespace and `natlab-classify.test -test.run TestNatlabClassify` in the client namespace. That
+test is wantasticd's own classification path: a WireGuard device on a port in 20000-29999, the
+STUN hook in its bind, padded STUN from the WireGuard socket (`p2p_stun.go`), the filter-probe
+NatReports (`p2p_phase2.go`), the Rung 3b sample from fresh sockets and `classifyNATv2`
+(`p2p_classify.go`). The coordinator plays the hub's observer: it answers padded STUN on
+198.51.100.11:3478 and sends the Rung 3e probes, STUN-formatted, from :3479 and :3490, so no probe
+ever comes from the port the client queries (finding 1 below). Probes go to the mapping observer A
+saw, as the hub sends them to the balancer-observed address. The script prints class/filter
+accuracy per profile and fails when a profile is below 6/6 (5/6 for `sym21k` and
+`seq:noise=20`, the known Rung 3b error cases).
+
+Results (`results/*-classify`, 2 Dec 2026): every profile 6/6 on class and filter (public, eif, adf,
+apdf, home:poison, home+eif, seq, seq:s=2, seq:noise=20, pba1024, pba4032, home+pba1024, sym2k,
+sym21k, sym64k, udpblock). In a 24-trial rerun, `sym21k` read as `edm-block` 2/24 (4/24 in an
+earlier run; a 6-sample span under 8,192 ports, finding 5, predicted ≈3.7%); `seq:noise=20`,
+`sym2k`, `pba4032`, `home:poison` and `adf` were 24/24. `seq:noise=20` needed the "whole strides with strangers between" rule in
+`analyzeAllocation`: by the 4-of-5 rule alone it read as `edm-block` 5/6.
 
 ## Results (run 2 Dec 2026, OrbStack on Apple silicon, kernel 7.2.12-orbstack)
 

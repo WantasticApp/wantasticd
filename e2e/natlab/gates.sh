@@ -48,6 +48,6 @@ check() { # check <label> <plan> <min ok> <max ok> [max punch pkts per side]
   (( mis == 0 )) || printf '%-16s WARN  %d/%d trials classified the 21k random range as edm-block (6-sample span <= 8,192) and ran birthday\n' P3 "$mis" "$N"
   check POISON-fullttl birthday 0 0
   check POISON-lowttl birthday $(( N - N / 6 )) "$N"
-} | tee "$OUT/gates.txt"
-cat "$OUT/summary.md"
+} >"$OUT/gates.txt" # not piped: a pipeline would run the block in a subshell and lose fail
+cat "$OUT/gates.txt" "$OUT/summary.md"
 exit $fail

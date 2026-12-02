@@ -1,4 +1,4 @@
-package main
+package embedcore
 
 import (
 	"encoding/base64"
@@ -20,7 +20,7 @@ func TestEmbeddedOpsAndAccounts(t *testing.T) {
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	tunFD, _ := socketpair(t)
 	cfg, _ := json.Marshal(map[string]any{
-		"device_id":   "applecore-ops-test",
+		"device_id":   "embedcore-ops-test",
 		"private_key": base64.StdEncoding.EncodeToString(clientPriv[:]),
 		"server": map[string]any{
 			"endpoint":    "127.0.0.1",
@@ -118,7 +118,7 @@ func TestEmbeddedOpsAndAccounts(t *testing.T) {
 // RemoveAll of t.TempDir fail; the removal here retries and logs that.
 func newStateDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "applecore-state-")
+	dir, err := os.MkdirTemp("", "embedcore-state-")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package main
+package embedcore
 
 import (
 	"encoding/base64"
@@ -18,7 +18,7 @@ func TestEmbeddedNetworkChanged(t *testing.T) {
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	tunFD, _ := socketpair(t)
 	cfg, _ := json.Marshal(map[string]any{
-		"device_id":   "applecore-netchange-test",
+		"device_id":   "embedcore-netchange-test",
 		"private_key": base64.StdEncoding.EncodeToString(clientPriv[:]),
 		"server": map[string]any{
 			"endpoint":             "127.0.0.1",

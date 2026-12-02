@@ -26,6 +26,13 @@ type controlFn func(network, address string, c syscall.RawConn) error
 // that can apply socket options.
 var controlFns = []controlFn{}
 
+// AddControlFn appends fn to the functions every StdNetBind socket runs
+// through before bind, the rebinds of BindUpdate included. Call it from an
+// init function: the list is read without a lock.
+func AddControlFn(fn func(network, address string, c syscall.RawConn) error) {
+	controlFns = append(controlFns, fn)
+}
+
 // listenConfig returns a net.ListenConfig that applies the controlFns to the
 // socket prior to bind. This is used to apply socket buffer sizing and packet
 // information OOB configuration for sticky sockets.

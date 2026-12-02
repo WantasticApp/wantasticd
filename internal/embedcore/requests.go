@@ -1,4 +1,4 @@
-package main
+package embedcore
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ type opSpec struct {
 }
 
 // ops mirrors the routes of agent.NewAPIServer one to one
-// (apple/CONTRACT.md A.6); the handlers there do the work.
+// (docs/embed-core-contract.md §9); the handlers there do the work.
 var ops = map[string]opSpec{
 	"status":            {method: http.MethodGet, path: "/api/status"},
 	"connect":           {method: http.MethodPost, path: "/api/connect", changes: true},
@@ -63,8 +63,8 @@ func request(raw []byte) (out []byte) {
 	if err := json.Unmarshal(req["op"], &op); err != nil || op == "" {
 		return errorReply("missing op")
 	}
-	if op == opNetworkChanged {
-		return networkChanged()
+	if fn, ok := coreOps[op]; ok {
+		return fn(req)
 	}
 	spec, ok := ops[op]
 	if !ok {
@@ -101,28 +101,6 @@ func request(raw []byte) (out []byte) {
 		events.notify(eventState)
 	}
 	return reply(code, body)
-}
-
-// opNetworkChanged is sent by the extension when NWPathMonitor reports a new
-// network path (apple/CONTRACT.md, P2P section). It has no local API
-// endpoint: the daemon has no path monitor to forward.
-const opNetworkChanged = "network.changed"
-
-// networkChanged reopens the tunnel's sockets on the new path and has P2P
-// gather its candidates and punch again at once. Without a running agent
-// there is nothing to move, which is not an error.
-func networkChanged() []byte {
-	if core.session() == nil {
-		return errorReply("the core is not running")
-	}
-	agt := running()
-	if agt == nil {
-		return mustJSON(map[string]any{"ok": true})
-	}
-	if err := agt.NetworkChanged(); err != nil {
-		return errorReply(err.Error())
-	}
-	return mustJSON(map[string]any{"ok": true})
 }
 
 // serve runs one local API request through the agent's handler in-process.

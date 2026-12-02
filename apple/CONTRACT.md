@@ -39,111 +39,31 @@ apple/
   Sources/WantasticControl/   app side: provider-message client, TunnelController  (agent C)
   Sources/WantasticTray/      menu-bar tray port (NSStatusItem/NSMenu)          (agent C)
   core/                       built artifacts (libwantastic.a, header); gitignored
-internal/applecore/           Go embed API, built as a c-archive              (agent A)
+internal/embedcore/           Go engine shared with iOS and Android
+internal/libwantastic/        the wt_* C shim, built as a c-archive
 ```
 
-Agents touch **only** their own paths. `internal/applecore` may add small,
-build-tagged hooks elsewhere in `internal/` (see A.3) but must not edit the
-`internal/device/exitnode*.go` / `internal/exitnode/*` files beyond what A.4
-says, and never the files that are dirty on `main`.
+Agents touch **only** their own paths.
 
-## A. Go embed API (`internal/applecore`, agent A)
+## A. Go core
 
-### A.1 Build
+The core's contract is shared with iOS and Android and lives in
+**`docs/embed-core-contract.md`**: build (§2), the `wt_*` C interface (§3),
+embedded mode (§4), the TUN (§5), socket protection (§6), exit node (§7),
+the network settings JSON (§8), requests (§9), events (§10) and the P2P
+constraints (§11). The engine is `internal/embedcore`; the C shim is
+`internal/libwantastic`, built as `apple/core/libwantastic.a` by
+`make apple-core`. What is specific to macOS:
 
-```
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -buildmode=c-archive -trimpath \
-  -o apple/core/libwantastic.a ./internal/applecore
-```
-produces `libwantastic.a` + `libwantastic.h`. A Makefile target `apple-core`
-does this (arm64 and amd64, lipo'd into one archive).
-
-### A.2 Exported C functions (exact names)
-
-All strings are UTF-8 NUL-terminated; returned strings are allocated by Go
-and freed with `wt_free`. JSON uses snake_case.
-
-```c
-// Starts the engine with the account config (the JSON the daemon stores in
-// config.conf) on an already open utun fd. stateDir is the App Group
-// directory for keys, account index and caches. Returns NULL or an error JSON.
-char *wt_start(const char *configJSON, int tunFD, const char *stateDir);
-void  wt_stop(void);
-// One request/response, same operations as the daemon's localhost API.
-char *wt_request(const char *requestJSON);
-// Network settings the extension must apply (routes, DNS, MTU, addresses).
-// Changes over time (exit node on/off, local access, new tenant routes).
-char *wt_network_settings(void);
-// Registers a callback the core calls when wt_network_settings changed or
-// the tunnel state changed. kind: "settings" | "state".
-typedef void (*wt_event_cb)(const char *kind);
-void  wt_set_event_callback(wt_event_cb cb);
-void  wt_free(char *p);
-```
-
-### A.3 Embedded mode
-
-`wt_start` puts the core in embedded mode (a package-level switch the device
-reads). In embedded mode the core:
-- builds its TUN with `tun.CreateTUNFromFile(os.NewFile(fd, "utun"), mtu)`
-  and never creates or names an interface;
-- does **not** call `addRoute`, DNS setters, `app_firewall_darwin`, `pfctl`,
-  `route`, `networksetup`, `ifconfig`, the updater or launchd helpers;
-  instead it records what it would have applied and exposes it through
-  `wt_network_settings` (schema A.5) and fires the `settings` event;
-- keeps every network feature: WireGuard, P2P, TCP/TLS fallback, WUSP, ping.
-
-### A.4 Exit node and local access on macOS
-
-Kernel NAT is not available in a sandboxed extension. Use the **userspace
-forwarder** already built for Windows (`exitnode_userspace.go`,
-`exitnode_guard.go`, `exitnode_share_windows.go`, `local_access` via
-`exitGuard.setLAN`): flows re-opened from the extension's own sockets, ICMP
-echo through **unprivileged** datagram ICMP sockets (no raw sockets). Enable
-that path for `darwin && embedded`. Using an exit node = include the default
-route in the network settings and exclude the hub/LB endpoint.
-
-### A.5 Network settings JSON
-
-```json
-{
-  "addresses": ["10.6.85.98/32"],
-  "mtu": 1420,
-  "included_routes": ["10.6.85.96/27"],
-  "excluded_routes": ["172.239.44.171/32"],
-  "default_route": false,
-  "dns_servers": ["10.6.85.97"],
-  "dns_match_domains": [],
-  "tunnel_remote_address": "172.239.44.171"
-}
-```
-
-### A.6 Requests (`wt_request`)
-
-`{"op": "<op>", ...args}` → `{"ok": bool, "error": "...", ...result}`.
-Ops mirror `internal/agent/api.go` one to one:
-
-| op | args | result |
-|---|---|---|
-| `status` | | the daemon's `agent.StatusResponse` JSON |
-| `connect`, `disconnect` | | |
-| `exitnode.status` | | `ExitNodeResponse` |
-| `exitnode.offer` | `enabled` bool | |
-| `exitnode.jumpto` | `ip`, `wait_ms` | |
-| `exitnode.comeback` | | |
-| `localaccess` | `enabled` bool | |
-| `ping` | `ip` (optional), `count` | `PingResult` list |
-| `accounts`, `accounts.add`, `accounts.use`, `accounts.remove`, `accounts.rename` | as the HTTP handlers | |
-| `network.changed` | | (no daemon endpoint: sent by the extension's NWPathMonitor; the core reopens its sockets and re-punches when local candidates changed) |
-
-Reuse the existing handler logic; do not fork it.
-
-### A.7 Gates (agent A)
-1. `go test ./internal/applecore/...` passes, including a test that starts
-   the engine on a `socketpair`/pipe-backed fake TUN fd in embedded mode and
-   gets `status` and `wt_network_settings` back.
-2. The c-archive builds for arm64 and amd64.
-3. `go test ./...` for the touched packages still passes in normal mode.
+- The extension passes its utun fd to `wt_start` (never -1). The fd stays
+  the extension's; `wt_stop` leaves it open. Settings changes are applied
+  to the same utun live, so `wt_set_tun` is not used (the core refuses it
+  on a fixed fd).
+- No protect callback: the system keeps a packet tunnel provider's own
+  sockets out of its tunnel. `wt_set_protect_callback` stays unset.
+- `network.changed` comes from `NWPathMonitor`; `power.changed` is not sent.
+- `WantasticCoreC/include/wantastic.h` declares every export, the
+  Android-only ones included; the cabi test compiles against it.
 
 ## B. Packet tunnel provider (`Sources/WantasticTunnel`, agent B)
 
@@ -156,9 +76,9 @@ Reuse the existing handler logic; do not fork it.
   - On the `settings` event: re-reads settings and re-applies them.
   - `stopTunnel` → `wt_stop`.
   - `handleAppMessage`: forwards the JSON to `wt_request`, returns the reply.
-- A pure function `NetworkSettingsMapper` turns A.5 JSON into
-  `NEPacketTunnelNetworkSettings` (IPv4/IPv6, included/excluded routes,
-  default route, DNS, MTU). Unit-tested without a running extension.
+- A pure function `NetworkSettingsMapper` turns the settings JSON
+  (docs/embed-core-contract.md §8) into `NEPacketTunnelNetworkSettings`
+  (IPv4/IPv6, included/excluded routes, default route, DNS, MTU). Unit-tested without a running extension.
 - Gate: `swift build` and `swift test` pass; mapper tests cover default route
   on/off, excluded hub route, IPv6, DNS match domains.
 
@@ -168,8 +88,8 @@ Reuse the existing handler logic; do not fork it.
   `NETunnelProviderManager`, starts/stops, sends requests with
   `NETunnelProviderSession.sendProviderMessage`, polls `status` (1 s while
   the menu is open, 3–5 s otherwise), exposes typed state.
-- Typed request/response models for every op in A.6 (`Codable`, snake_case),
-  shared with the extension through `WantasticKit` if both need them.
+- Typed request/response models for every op of
+  docs/embed-core-contract.md §9 (`Codable`, snake_case), shared with the extension through `WantasticKit` if both need them.
 - `WantasticTray`: an `NSStatusItem` + `NSMenu` port of the **current** tray
   (`pkg/runner/tray*.go`, `tray_menu_darwin_native.go`, `tray_view.go`,
   `i18n.go`, v1.0.100 layout): same rows, order, switches, icons, wording
@@ -206,12 +126,12 @@ traversal logic; the extension must not prevent any of it:
 - Gateway port mapping (PCP / NAT-PMP to the default gateway, UPnP SSDP
   multicast on the LAN) must reach the local network: never add the LAN or
   the gateway to `included_routes`, and keep `excluded_routes` for the hub
-  and LB endpoints (A.5). If a future op asks for multicast, it needs the
+  and LB endpoints (docs/embed-core-contract.md §8). If a future op asks for multicast, it needs the
   `com.apple.developer.networking.multicast` entitlement — note it, don't
   request it yet.
 - Path changes (Wi-Fi ↔ Ethernet ↔ cellular): the extension forwards
   `NWPathMonitor` changes to the core as a request op `network.changed`
-  (reserved now; the core may ignore it until the P2P plan lands) so the core
+  (docs/embed-core-contract.md §9), so the core reopens its sockets,
   re-gathers candidates and re-punches immediately instead of waiting for a
   timer.
 - `wt_request` status JSON keeps the per-peer path (direct / relay / tcp

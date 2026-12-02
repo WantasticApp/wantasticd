@@ -179,9 +179,9 @@ fiberagent-tiny: bin/tinygo-lib/libatomic64.a
 	mipsel-linux-gnu-strip bin/fiberagent-tiny 2>/dev/null || mipsel-unknown-linux-gnu-strip bin/fiberagent-tiny 2>/dev/null || strip bin/fiberagent-tiny 2>/dev/null || true
 	$(COMPRESS) bin/fiberagent-tiny
 
-# Go core of the macOS packet tunnel extension (apple/CONTRACT.md A.1): one
-# universal C archive (arm64 + amd64) and its header in apple/core/. Needs
-# the Command Line Tools (clang, lipo); no Xcode.
+# Go core of the macOS packet tunnel extension (docs/embed-core-contract.md
+# §2): one universal C archive (arm64 + amd64) and its header in apple/core/.
+# Needs the Command Line Tools (clang, lipo); no Xcode.
 APPLE_CORE_DIR=apple/core
 APPLE_MACOS_MIN=14.0
 APPLE_CORE_LDFLAGS="-X wantastic-agent/pkg/version.Version=$(VERSION) -X wantastic-agent/pkg/version.Commit=$(COMMIT) -X wantastic-agent/pkg/version.BuildDate=$(DATE)"
@@ -194,7 +194,7 @@ apple-core:
 			CGO_CFLAGS="-O2 -mmacosx-version-min=$(APPLE_MACOS_MIN)" \
 			CGO_LDFLAGS="-mmacosx-version-min=$(APPLE_MACOS_MIN)" \
 			$(GOCMD) build -buildmode=c-archive -trimpath -ldflags=$(APPLE_CORE_LDFLAGS) \
-			-o $(APPLE_CORE_DIR)/libwantastic-$$arch.a ./internal/applecore || exit 1; \
+			-o $(APPLE_CORE_DIR)/libwantastic-$$arch.a ./internal/libwantastic || exit 1; \
 	done
 	lipo -create -output $(APPLE_CORE_DIR)/libwantastic.a \
 		$(APPLE_CORE_DIR)/libwantastic-arm64.a $(APPLE_CORE_DIR)/libwantastic-amd64.a
@@ -202,4 +202,51 @@ apple-core:
 	rm -f $(APPLE_CORE_DIR)/libwantastic-arm64.a $(APPLE_CORE_DIR)/libwantastic-amd64.a $(APPLE_CORE_DIR)/libwantastic-amd64.h
 	lipo -info $(APPLE_CORE_DIR)/libwantastic.a
 
-.PHONY: all build build-all build-iwinfo build-all-iwinfo clean run test genproto adb-test-build adb-test-run adb-live adb-wantasticd-build adb-wantasticd-update adb-wantasticd fiberagent-onu fiberagent-olt fiberagent-olt-helper fiberagent-tiny apple-core
+# Go core of the Android app (docs/embed-core-contract.md §2): one
+# libwantastic.so per ABI in the :core module's jniLibs, built with the
+# NDK's clang (on macOS its x86_64 host tools run under Rosetta). Linked for
+# 16 KB pages, which NDK r27 does not default to, and checked with
+# llvm-readelf: every LOAD segment must be aligned to 16 KB or more. The
+# embedcore_android tag is for trimming packages out of the core (no package
+# uses it yet). The NDK is ANDROID_NDK, else ANDROID_NDK_HOME or
+# ANDROID_NDK_ROOT, else the newest r27 (27.*) found in the SDK
+# (ANDROID_SDK_ROOT, ANDROID_HOME, then the Android Studio default); on a
+# machine with none of these pass ANDROID_NDK=<path>.
+ANDROID_NDK_VERSION ?= 27.*
+ANDROID_NDK ?= $(firstword $(wildcard $(ANDROID_NDK_HOME) $(ANDROID_NDK_ROOT)) \
+	$(lastword $(sort $(wildcard $(ANDROID_SDK_ROOT)/ndk/$(ANDROID_NDK_VERSION)))) \
+	$(lastword $(sort $(wildcard $(ANDROID_HOME)/ndk/$(ANDROID_NDK_VERSION)))) \
+	$(lastword $(sort $(wildcard $(HOME)/Library/Android/sdk/ndk/$(ANDROID_NDK_VERSION) $(HOME)/Android/Sdk/ndk/$(ANDROID_NDK_VERSION)))))
+ANDROID_API ?= 24
+ANDROID_NDK_HOST ?= $(shell uname -s | tr '[:upper:]' '[:lower:]')-x86_64
+ANDROID_NDK_BIN = $(ANDROID_NDK)/toolchains/llvm/prebuilt/$(ANDROID_NDK_HOST)/bin
+ANDROID_CORE_DIR ?= android/core/src/main/jniLibs
+ANDROID_ABIS ?= arm64-v8a armeabi-v7a x86_64
+ANDROID_CORE_LDFLAGS = -s -w -X wantastic-agent/pkg/version.Version=$(VERSION) -X wantastic-agent/pkg/version.Commit=$(COMMIT) -X wantastic-agent/pkg/version.BuildDate=$(DATE) -extldflags=-Wl,-z,max-page-size=16384
+
+android-core:
+	@test -x "$(ANDROID_NDK_BIN)/llvm-readelf" || { echo "No Android NDK r27 found (ANDROID_NDK='$(ANDROID_NDK)'); pass ANDROID_NDK=<path to the NDK>"; exit 1; }
+	@set -e; for abi in $(ANDROID_ABIS); do \
+		case $$abi in \
+		arm64-v8a) goarch=arm64; triple=aarch64-linux-android ;; \
+		armeabi-v7a) goarch=arm; triple=armv7a-linux-androideabi ;; \
+		x86_64) goarch=amd64; triple=x86_64-linux-android ;; \
+		*) echo "unknown Android ABI $$abi"; exit 1 ;; \
+		esac; \
+		out=$(ANDROID_CORE_DIR)/$$abi/libwantastic.so; \
+		echo "Building $$out for android/$$goarch"; \
+		mkdir -p $(ANDROID_CORE_DIR)/$$abi; \
+		CGO_ENABLED=1 GOOS=android GOARCH=$$goarch GOARM=7 CC=$(ANDROID_NDK_BIN)/$${triple}$(ANDROID_API)-clang \
+			$(GOCMD) build -buildmode=c-shared -trimpath -tags embedcore_android -ldflags='$(ANDROID_CORE_LDFLAGS)' \
+			-o $$out ./internal/libwantastic; \
+		rm -f $(ANDROID_CORE_DIR)/$$abi/libwantastic.h; \
+		aligns=$$($(ANDROID_NDK_BIN)/llvm-readelf -lW $$out | awk '$$1 == "LOAD" { print $$NF }'); \
+		for a in $$aligns; do \
+			case $$a in 0x4000|0x8000|0x10000|0x20000|0x40000) ;; \
+			*) echo "$$out: LOAD segment aligned to $$a, need 16 KB (0x4000) or more"; exit 1 ;; \
+			esac; \
+		done; \
+		echo "  $$(wc -c < $$out | tr -d ' ') bytes, LOAD alignment" $$aligns; \
+	done
+
+.PHONY: all build build-all build-iwinfo build-all-iwinfo clean run test genproto adb-test-build adb-test-run adb-live adb-wantasticd-build adb-wantasticd-update adb-wantasticd fiberagent-onu fiberagent-olt fiberagent-olt-helper fiberagent-tiny apple-core android-core

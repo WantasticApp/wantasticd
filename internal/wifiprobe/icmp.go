@@ -19,6 +19,8 @@ import (
 
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 const (
@@ -241,12 +243,22 @@ func summarise(sent int, rtts []time.Duration) Result {
 // the kernel's unprivileged ICMP datagram socket.
 func listen() (*icmp.PacketConn, bool, error) {
 	if conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0"); err == nil {
-		return conn, true, nil
+		return protect(conn, true)
 	}
 	if conn, err := icmp.ListenPacket("udp4", "0.0.0.0"); err == nil {
-		return conn, false, nil
+		return protect(conn, false)
 	}
 	return nil, false, ErrUnavailable
+}
+
+// protect keeps the probe's pings out of an app's VPN (Android): the icmp
+// package opens the socket with no Control to hook into.
+func protect(conn *icmp.PacketConn, raw bool) (*icmp.PacketConn, bool, error) {
+	if err := sockprotect.ProtectConn(conn.IPv4PacketConn().PacketConn); err != nil {
+		conn.Close()
+		return nil, false, err
+	}
+	return conn, raw, nil
 }
 
 func socketAddr(target netip.Addr, raw bool) net.Addr {

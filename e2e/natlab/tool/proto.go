@@ -78,6 +78,7 @@ type Msg struct {
 	From    string          `json:"from,omitempty"` // probe source "ip:port"
 	To      string          `json:"to,omitempty"`   // probe destination "ip:port"
 	Txid    []byte          `json:"txid,omitempty"`
+	Fmt     string          `json:"fmt,omitempty"` // probe format: "" (NLB3) or "stun" (real client)
 	T0      int64           `json:"t0,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
@@ -222,4 +223,52 @@ func udpAddr(s string) *net.UDPAddr {
 		return nil
 	}
 	return a
+}
+
+// Real STUN (RFC 8489) for the wantasticd classifier driver
+// (internal/device/wireguard-go/device TestNatlabClassify): its requests carry
+// the Wantastic padding attribute 0xc057, as the balancer and the hub's
+// observer require, and the hub's filter probe is a Binding success response
+// carrying the client's transaction ID.
+const (
+	stunCookie  = 0x2112a442
+	stunPadAttr = 0xc057
+)
+
+// stunPaddedRequest returns the transaction ID of a padded Binding request.
+func stunPaddedRequest(p []byte) ([]byte, bool) {
+	if len(p) < 24 || p[0] != 0 || p[1] != 1 || binary.BigEndian.Uint32(p[4:8]) != stunCookie ||
+		int(binary.BigEndian.Uint16(p[2:4])) != len(p)-20 {
+		return nil, false
+	}
+	for pos := 20; pos+4 <= len(p); {
+		kind := binary.BigEndian.Uint16(p[pos : pos+2])
+		n := int(binary.BigEndian.Uint16(p[pos+2 : pos+4]))
+		if kind == stunPadAttr {
+			return p[8:20], true
+		}
+		pos += 4 + (n+3)&^3
+	}
+	return nil, false
+}
+
+// stunSuccess is a Binding success response with XOR-MAPPED-ADDRESS (IPv4).
+func stunSuccess(txid []byte, mapped *net.UDPAddr) []byte {
+	ip4 := mapped.IP.To4()
+	if ip4 == nil || len(txid) != 12 {
+		return nil
+	}
+	p := make([]byte, 32)
+	binary.BigEndian.PutUint16(p[0:2], 0x0101)
+	binary.BigEndian.PutUint16(p[2:4], 12)
+	binary.BigEndian.PutUint32(p[4:8], stunCookie)
+	copy(p[8:20], txid)
+	binary.BigEndian.PutUint16(p[20:22], 0x0020)
+	binary.BigEndian.PutUint16(p[22:24], 8)
+	p[25] = 1
+	binary.BigEndian.PutUint16(p[26:28], uint16(mapped.Port)^uint16(stunCookie>>16))
+	for i := 0; i < 4; i++ {
+		p[28+i] = ip4[i] ^ p[4+i]
+	}
+	return p
 }

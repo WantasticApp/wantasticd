@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 var (
@@ -30,7 +32,7 @@ func lookupHostWithServer(ctx context.Context, server, host string) ([]string, e
 	resolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
+			return sockprotect.Dialer(nil).DialContext(ctx, network, net.JoinHostPort(server, "53"))
 		},
 	}
 	return resolver.LookupHost(ctx, host)

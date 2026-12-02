@@ -12,10 +12,11 @@ import (
 	"testing"
 )
 
-// cabiHarness drives the C interface the way the extension does: through
-// the hand-written header apple/Sources/WantasticCoreC/include/wantastic.h,
+// cabiHarness drives the C interface the way the hosts do: through the
+// hand-written header apple/Sources/WantasticCoreC/include/wantastic.h,
 // linked against the c-archive. argv: config JSON, state directory.
 const cabiHarness = `
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -26,7 +27,7 @@ const cabiHarness = `
 #include "wantastic.h"
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static int saw_settings, saw_state, saw_other;
+static int saw_settings, saw_state, saw_other, protected_fds;
 
 // kind is valid during the call only: compare, keep nothing.
 static void on_event(const char *kind) {
@@ -35,6 +36,14 @@ static void on_event(const char *kind) {
 	else if (strcmp(kind, "state") == 0) saw_state++;
 	else saw_other++;
 	pthread_mutex_unlock(&mu);
+}
+
+// Android's VpnService.protect stand-in: count, allow.
+static int on_protect(int fd) {
+	pthread_mutex_lock(&mu);
+	if (fd >= 0) protected_fds++;
+	pthread_mutex_unlock(&mu);
+	return 0;
 }
 
 static int failed;
@@ -59,17 +68,26 @@ int main(int argc, char **argv) {
 	expect(wt_request("garbage"), "\"ok\":false", "garbage request");
 	expect(wt_start(config, 5, ""), "\"error\"", "start without a state directory");
 	expect(wt_start("[1]", 5, state), "\"error\"", "start with a non-object config");
-	expect(wt_start(config, -1, state), "\"error\"", "start on fd -1");
+	expect(wt_start(config, -2, state), "\"error\"", "start on fd -2");
 	expect(wt_request("{\"op\":\"status\"}"), "the core is not running", "status after failed starts");
+	expect(wt_set_tun(5), "the core is not running", "set_tun before start");
+	expect(wt_request("{\"op\":\"version\"}"), "\"ok\":true", "version before start");
 
 	int fds[2];
 	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, fds) != 0) { perror("socketpair"); return 2; }
 
 	wt_set_event_callback(on_event);
+	wt_set_protect_callback(on_protect);
 	char *err = wt_start(config, fds[0], state);
 	CHECK(err == NULL, "wt_start = %s", err ? err : "");
 	if (err) { wt_free(err); return 1; }
 	expect(wt_start(config, fds[0], state), "already running", "second start");
+	pthread_mutex_lock(&mu);
+	CHECK(protected_fds > 0, "no socket went through the protect callback");
+	pthread_mutex_unlock(&mu);
+	// macOS keeps its utun: a fixed fd cannot be swapped.
+	expect(wt_set_tun(fds[1]), "fixed tun fd", "set_tun on a fixed fd");
+	CHECK(fcntl(fds[1], F_GETFD) != -1, "a refused wt_set_tun closed the fd");
 
 	expect(wt_request("{\"op\":\"status\"}"), "\"ok\":true", "status");
 	expect(wt_request("{\"op\":\"status\"}"), "\"device_running\":true", "status device");
@@ -135,18 +153,42 @@ int main(int argc, char **argv) {
 	expect(wt_request("{\"op\":\"status\"}"), "\"ok\":true", "status after restart");
 	wt_stop();
 	CHECK(fcntl(fds[0], F_GETFD) != -1, "the second wt_stop closed the tun fd");
-
 	close(fds[0]);
 	close(fds[1]);
+
+	// Android: the tun comes after the start and changes under the running
+	// core, which owns each fd wt_set_tun hands over.
+	int a[2], b[2];
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, a) != 0 || socketpair(AF_UNIX, SOCK_DGRAM, 0, b) != 0) { perror("socketpair"); return 2; }
+	err = wt_start("", -1, state);
+	CHECK(err == NULL, "start with the tun to come = %s", err ? err : "");
+	if (err) wt_free(err);
+	expect(wt_request("{\"op\":\"status\"}"), "\"device_running\":true", "status with no tun yet");
+	expect(wt_network_settings(), "\"addresses\":[\"10.99.0.2/32\"]", "settings with no tun yet");
+	expect(wt_set_tun(-1), "invalid tun fd", "set_tun -1");
+	err = wt_set_tun(a[0]);
+	CHECK(err == NULL, "set_tun = %s", err ? err : "");
+	if (err) wt_free(err);
+	err = wt_set_tun(b[0]);
+	CHECK(err == NULL, "second set_tun = %s", err ? err : "");
+	if (err) wt_free(err);
+	CHECK(fcntl(a[0], F_GETFD) == -1 && errno == EBADF, "the replaced tun fd is still open");
+	CHECK(fcntl(b[0], F_GETFD) != -1, "the current tun fd was closed");
+	expect(wt_request("{\"op\":\"status\"}"), "\"device_running\":true", "status after the swaps");
+	wt_stop();
+	CHECK(fcntl(b[0], F_GETFD) == -1 && errno == EBADF, "wt_stop left the core's tun fd open");
+	wt_set_protect_callback(NULL);
+	close(a[1]);
+	close(b[1]);
 	if (failed) return 1;
 	printf("PASS\n");
 	return 0;
 }
 `
 
-// TestCInterface builds the package as the c-archive the extension links
-// (apple/CONTRACT.md A.1) and runs a C program against it through the
-// header the Swift side uses, against a local WireGuard hub.
+// TestCInterface builds the package as the c-archive the macOS extension
+// links (docs/embed-core-contract.md §2) and runs a C program against it
+// through the header the Swift side uses, against a local WireGuard hub.
 func TestCInterface(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the c-archive")
@@ -187,7 +229,7 @@ func TestCInterface(t *testing.T) {
 	clientPriv, clientPub := newKey(t)
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	cfg, _ := json.Marshal(map[string]any{
-		"device_id":   "applecore-cabi-test",
+		"device_id":   "libwantastic-cabi-test",
 		"private_key": base64.StdEncoding.EncodeToString(clientPriv[:]),
 		"server": map[string]any{
 			"endpoint":    "127.0.0.1",
@@ -204,7 +246,7 @@ func TestCInterface(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "PASS") {
 		t.Fatalf("harness: %v\n%s", err, lastLines(string(out), 40))
 	}
-	if b, err := os.ReadFile(filepath.Join(stateDir, configFileName)); err != nil || !strings.Contains(string(b), "applecore-cabi-test") {
+	if b, err := os.ReadFile(filepath.Join(stateDir, "config.conf")); err != nil || !strings.Contains(string(b), "libwantastic-cabi-test") {
 		t.Fatalf("stored configuration: %v", err)
 	}
 	t.Logf("harness on port %s: %s", strconv.Itoa(hubPort), strings.TrimSpace(lastLines(string(out), 1)))

@@ -9,6 +9,8 @@
 #   ./natlab.sh d5 [N]                   hard<->hard double-block sweep (owner D5)
 #   ./natlab.sh shell                    interactive shell in a lab container
 #   ./natlab.sh p2p-peer                 build e2e/netns-p2p-peer for the wrap hook
+#   ./natlab.sh classify-bin             build the real-classifier driver (test binary)
+#   ./natlab.sh classify [N] [profiles]  Phase 2 classification gate, real client code
 #   ./natlab.sh clean                    remove the image and build output
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -46,6 +48,12 @@ case ${1:-} in
   p2p-peer)
     (cd "$REPO" && GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
       go build -o "$HERE/bin/netns-p2p-peer" ./e2e/netns-p2p-peer) ;;
+  classify-bin)
+    (cd "$REPO" && GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
+      go test -c -o "$HERE/bin/natlab-classify.test" ./internal/device/wireguard-go/device) ;;
+  classify) shift
+    [[ -x $HERE/bin/natlab-classify.test ]] || "$0" classify-bin
+    run /natlab/classify.sh "$@" ;;
   clean) docker rmi "$IMAGE" 2>/dev/null || true; rm -rf "$HERE/bin" ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

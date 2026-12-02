@@ -1,4 +1,4 @@
-package main
+package embedcore
 
 import (
 	"encoding/json"
@@ -37,8 +37,8 @@ func TestRequestValidation(t *testing.T) {
 	}
 }
 
-// TestOpsCoverContract checks that every op of apple/CONTRACT.md A.6 exists
-// and maps to a local API endpoint with the method its handler takes.
+// TestOpsCoverContract checks that every op of docs/embed-core-contract.md
+// §9 exists and maps to a local API endpoint with the method its handler takes.
 func TestOpsCoverContract(t *testing.T) {
 	want := map[string]string{
 		"status":            http.MethodGet,

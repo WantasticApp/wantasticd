@@ -21,6 +21,7 @@ import (
 	"wantastic-agent/internal/device/wireguard-go/conn"
 	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
 	"wantastic-agent/internal/exitnode"
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 // Exit-node mode, Tailscale style but local-first:
@@ -226,9 +227,7 @@ func (e *exitEngine) cleanupStale() {
 		log.Printf("[EXIT] Removing %d stale exit-node route(s) from a previous run", len(e.st.Routes))
 		for i := len(e.st.Routes) - 1; i >= 0; i-- {
 			r := e.st.Routes[i]
-			if c, err := exitnode.RouteDelCmd(e.host.OS, r, e.st.RouteTun, e.routeGateway(r)); err == nil {
-				_, _ = e.host.Run(c)
-			}
+			_ = e.host.RemoveRoute(r, e.st.RouteTun, e.routeGateway(r))
 		}
 		e.st.Routes = nil
 	}
@@ -1113,9 +1112,10 @@ func (e *exitEngine) overlayPrefixes() []netip.Prefix {
 	return out
 }
 
-// hasExitIPv6Route checks source selection without sending a probe packet.
+// hasExitIPv6Route checks source selection without sending a probe packet,
+// on the host's network (protected: on Android not the VPN's routes).
 func hasExitIPv6Route() bool {
-	dialer := net.Dialer{Timeout: time.Second, Control: exitIPv6SocketControl()}
+	dialer := sockprotect.Dialer(&net.Dialer{Timeout: time.Second, Control: exitIPv6SocketControl()})
 	c, err := dialer.DialContext(context.Background(), "udp6", "[2606:4700:4700::1111]:443")
 	if err != nil {
 		return false
@@ -1224,10 +1224,7 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 	}
 	changed := len(del) > 0
 	for _, r := range add {
-		c, err := exitnode.RouteAddCmd(e.host.OS, r, tun, e.routeGateway(r))
-		if err == nil {
-			_, err = e.host.Run(c)
-		}
+		err := e.host.InstallRoute(r, tun, e.routeGateway(r))
 		if err != nil && routeExists(err) {
 			if r.Kind == exitnode.RouteBypass {
 				continue // someone else's route for the same host; leave it
@@ -1236,7 +1233,7 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 			if d, derr := exitnode.RouteDelCmd(e.host.OS, exitnode.Route{Dst: r.Dst, Kind: r.Kind}, tun, e.routeGateway(r)); derr == nil {
 				_, _ = e.host.Run(exitnode.Cmd{Name: d.Name, Args: stripInterface(d.Args)})
 			}
-			_, err = e.host.Run(c)
+			err = e.host.InstallRoute(r, tun, e.routeGateway(r))
 		}
 		if err != nil {
 			switch {
@@ -1356,10 +1353,8 @@ func (e *exitEngine) deleteRoutesLocked(match func(exitnode.Route) bool) {
 			kept = append([]exitnode.Route{r}, kept...)
 			continue
 		}
-		if c, err := exitnode.RouteDelCmd(e.host.OS, r, e.st.RouteTun, e.routeGateway(r)); err == nil {
-			if _, err := e.host.Run(c); err != nil {
-				log.Printf("[EXIT] Warning: removing %s: %v", r.Dst, err)
-			}
+		if err := e.host.RemoveRoute(r, e.st.RouteTun, e.routeGateway(r)); err != nil && !exitnode.IsNoCmd(err) {
+			log.Printf("[EXIT] Warning: removing %s: %v", r.Dst, err)
 		}
 	}
 	e.st.Routes = kept

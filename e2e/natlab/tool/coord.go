@@ -98,6 +98,10 @@ func (co *coordinator) observe(c *net.UDPConn) {
 			reply := append(append([]byte{}, magicResp...), buf[4:16]...)
 			reply = append(reply, []byte(src.String())...)
 			_, _ = c.WriteToUDP(reply, src)
+		} else if txid, ok := stunPaddedRequest(buf[:n]); ok {
+			if reply := stunSuccess(txid, src); reply != nil {
+				_, _ = c.WriteToUDP(reply, src)
+			}
 		}
 	}
 }
@@ -134,7 +138,11 @@ func (co *coordinator) serve(c *ctlConn) {
 			co.mu.Unlock()
 			if u != nil && len(m.Txid) == 12 {
 				if dst := udpAddr(m.To); dst != nil {
-					_, _ = u.WriteToUDP(append(append([]byte{}, magicProbe...), m.Txid...), dst)
+					pkt := append(append([]byte{}, magicProbe...), m.Txid...)
+					if m.Fmt == "stun" {
+						pkt = stunSuccess(m.Txid, dst)
+					}
+					_, _ = u.WriteToUDP(pkt, dst)
 				}
 			}
 		case "info", "event", "relay":

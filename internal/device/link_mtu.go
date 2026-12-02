@@ -4,6 +4,8 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 // WireGuard overhead on the outer path: IP header + UDP (8) + WireGuard
@@ -42,7 +44,9 @@ func effectiveTunnelMTU(configured, linkMTU int, outerIPv6 bool) int {
 
 // hubLinkMTU returns the MTU of the interface the system would use to reach
 // the hub, and whether that path is IPv6. Connecting a UDP socket only asks
-// the kernel for a route; nothing is sent. It returns 0 when unknown.
+// the kernel for a route; nothing is sent. The socket is protected, so on
+// Android it asks for the underlying network's route, not the VPN's. It
+// returns 0 when unknown.
 func hubLinkMTU(endpoint string, port int) (int, bool) {
 	if endpoint == "" {
 		return 0, false
@@ -54,7 +58,7 @@ func hubLinkMTU(endpoint string, port int) (int, bool) {
 		}
 		target = net.JoinHostPort(endpoint, strconv.Itoa(port))
 	}
-	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).Dial("udp", target)
+	conn, err := sockprotect.Dialer(&net.Dialer{Timeout: 3 * time.Second}).Dial("udp", target)
 	if err != nil {
 		return 0, false
 	}

@@ -1,23 +1,30 @@
-//go:build !darwin
+//go:build !darwin && !android
 
 package device
 
 import (
 	"errors"
+	"net/netip"
 
 	"wantastic-agent/internal/device/wireguard-go/tun"
 )
 
-var errEmbeddedDarwinOnly = errors.New("embedded mode is only available on darwin")
+var errEmbeddedUnsupported = errors.New("embedded mode is only available on darwin, ios and android")
 
-// EnableEmbedded fails: only darwin hosts an embedded engine (the macOS app
-// extension).
-func EnableEmbedded(int, func()) error { return errEmbeddedDarwinOnly }
+// EnableEmbedded fails: only the app hosts (the macOS and iOS packet tunnel
+// extensions, the Android VpnService) run an embedded engine.
+func EnableEmbedded(int, func()) error { return errEmbeddedUnsupported }
 
 // DisableEmbedded does nothing; embedded mode is never on here.
 func DisableEmbedded() {}
 
-// startEmbeddedTUN is never reached: only darwin can enable embedded mode.
+// SetEmbeddedTUN fails: embedded mode is never on here.
+func SetEmbeddedTUN(int) error { return errEmbeddedUnsupported }
+
+// startEmbeddedTUN is never reached: embedded mode is never on here.
 func (d *Device) startEmbeddedTUN(*embeddedHost) (tun.Device, error) {
-	return nil, errEmbeddedDarwinOnly
+	return nil, errEmbeddedUnsupported
 }
+
+// recordRouteOS reports false: route changes always run the OS command.
+func recordRouteOS(netip.Prefix, bool) bool { return false }

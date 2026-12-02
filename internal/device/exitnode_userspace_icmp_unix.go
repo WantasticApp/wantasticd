@@ -12,6 +12,8 @@ import (
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 // unixEchoer pings with an unprivileged ICMP datagram socket (macOS, and
@@ -48,6 +50,11 @@ func (e unixEchoer) echo(dst netip.Addr, payload []byte, timeout time.Duration) 
 		return false
 	}
 	defer c.Close()
+	// The ping leaves from this host's network, never into the app's VPN
+	// (Android).
+	if sockprotect.ProtectConn(icmpSocket(c)) != nil {
+		return false
+	}
 	// Linux rewrites the ID of datagram pings to the socket's port, so the
 	// reply is matched on sequence and data, and on ID only with raw sockets.
 	id, seq := rand.IntN(0xffff), rand.IntN(0xffff)
@@ -109,3 +116,15 @@ func sameIP(a net.Addr, want netip.Addr) bool {
 }
 
 func (unixEchoer) close() {}
+
+// icmpSocket is the socket under c, for sockprotect.ProtectConn (the icmp
+// package opens it with no Control to hook into).
+func icmpSocket(c *icmp.PacketConn) net.PacketConn {
+	if p := c.IPv4PacketConn(); p != nil {
+		return p.PacketConn
+	}
+	if p := c.IPv6PacketConn(); p != nil {
+		return p.PacketConn
+	}
+	return nil
+}

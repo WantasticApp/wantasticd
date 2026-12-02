@@ -13,8 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"wantastic-agent/internal/platform/sockprotect"
 
 	"wantastic-agent/internal/device/wireguard-go/conn"
+	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
 )
 
 // WireGuard over TLS to the hub's load balancer, for networks that drop
@@ -61,6 +63,9 @@ func wgMessageType(p []byte) uint32 {
 type fallbackBind struct {
 	conn.Bind
 	stunProbe atomic.Pointer[conn.STUNProbe]
+	// p2pSTUN is the P2P client's STUN matcher (NAT classification answers
+	// and filter probes), installed through SetP2PSTUNHandler.
+	p2pSTUN atomic.Pointer[func(packet []byte, from conn.Endpoint) bool]
 
 	mu    sync.Mutex
 	hub   netip.AddrPort
@@ -96,6 +101,23 @@ func (b *fallbackBind) EnableSTUNProbe() *conn.STUNProbe {
 	}
 	return b.stunProbe.Load()
 }
+
+// SetP2PSTUNHandler installs the P2P client's STUN matcher; nil removes it.
+// It sees every UDP datagram before WireGuard and consumes only STUN answers
+// to its own outstanding requests (wgdevice.P2PSTUNBind).
+func (b *fallbackBind) SetP2PSTUNHandler(handler func(packet []byte, from conn.Endpoint) bool) {
+	if handler == nil {
+		b.p2pSTUN.Store(nil)
+		return
+	}
+	b.p2pSTUN.Store(&handler)
+}
+
+var _ wgdevice.P2PSTUNBind = (*fallbackBind)(nil)
+
+// UsingTCPFallback reports whether the hub link runs over TCP; STUN to the
+// balancer would then ride the TLS bridge and say nothing about UDP.
+func (b *fallbackBind) UsingTCPFallback() bool { return b.usingTCP() }
 
 // setHub names the hub endpoint (its resolved IP and WireGuard port).
 func (b *fallbackBind) setHub(hub netip.AddrPort) {
@@ -188,6 +210,10 @@ func (b *fallbackBind) watchUDP(fn conn.ReceiveFunc) conn.ReceiveFunc {
 			if sizes[i] > 0 {
 				if probe := b.stunProbe.Load(); probe != nil && probe.HandlePacket(packets[i][:sizes[i]], eps[i]) {
 					sizes[i] = 0 // WireGuard's receiver skips consumed STUN packets.
+					continue
+				}
+				if handler := b.p2pSTUN.Load(); handler != nil && (*handler)(packets[i][:sizes[i]], eps[i]) {
+					sizes[i] = 0
 					continue
 				}
 			}
@@ -347,7 +373,7 @@ type tcpLink struct {
 
 func dialTCPLink(addr netip.Addr) (*tcpLink, error) {
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(tcpFallbackPort))
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 20 * time.Second}
+	dialer := sockprotect.Dialer(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 20 * time.Second})
 	c, err := tls.DialWithDialer(dialer, "tcp", target, &tls.Config{
 		InsecureSkipVerify: true, // WireGuard authenticates the hub; TLS only hides the traffic
 		MinVersion:         tls.VersionTLS12,

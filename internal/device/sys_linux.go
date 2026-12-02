@@ -63,6 +63,9 @@ func addRouteOS(tunName string, network string) error {
 		return fmt.Errorf("invalid prefix %s: %w", network, err)
 	}
 	prefix = prefix.Masked()
+	if recordRouteOS(prefix, true) {
+		return nil // embedded (Android): the host applies it with the network settings
+	}
 	log.Printf("[TUN] Adding Linux route %s via %s", prefix, tunName)
 	return ctl.RouteReplace(tunName, prefix)
 }
@@ -73,6 +76,9 @@ func removeRouteOS(tunName string, network string) error {
 		return fmt.Errorf("invalid prefix %s: %w", network, err)
 	}
 	prefix = prefix.Masked()
+	if recordRouteOS(prefix, false) {
+		return nil
+	}
 	log.Printf("[TUN] Removing Linux route %s via %s", prefix, tunName)
 	return ctl.RouteDel(tunName, prefix)
 }

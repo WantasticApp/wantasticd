@@ -21,6 +21,7 @@ import (
 	"wantastic-agent/internal/config"
 	"wantastic-agent/internal/diaglog"
 	"wantastic-agent/internal/netctl"
+	"wantastic-agent/internal/platform/sockprotect"
 	"wantastic-agent/internal/portmap"
 
 	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
@@ -170,7 +171,11 @@ func (d *Device) Start() error {
 	wd.SetPunchHandler(d.handlePunch)
 	wd.SetTUNControlHandler(d.handleTUNControl)
 	wd.SetAddPeerRouteHandler(d.addPeerRoute)
+	// Readers (status, WUSP) take mu; an account switch restarts the
+	// device while they run.
+	d.mu.Lock()
 	d.device = wd
+	d.mu.Unlock()
 	d.wg.Store(wd)
 
 	if err := d.applyConfig(); err != nil {
@@ -869,13 +874,23 @@ func (d *Device) InTunnel(ip netip.Addr) bool {
 // up: in netstack mode, destinations inside the tunnel go through the
 // userspace stack (the host has no route to them); everything else, and
 // everything in system TUN mode, uses the host network. Hostnames are
-// resolved by the host resolver first.
+// resolved by the host resolver first. With a protect hook (Android,
+// docs/embed-core-contract.md §6) host-network sockets are protected, so
+// they stay out of the VPN, while tunnel destinations in system TUN mode
+// (the VPN's own TUN) are dialed unprotected and enter it.
 func (d *Device) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	// Same as http.DefaultTransport's dialer, so system TUN mode is unchanged.
-	host := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	tunnel := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	host := sockprotect.Dialer(tunnel)
 	ns := d.tunnelNetstack()
-	if ns == nil {
+	if ns == nil && !sockprotect.Enabled() {
 		return host.DialContext(ctx, network, address)
+	}
+	inTunnel := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if ns != nil {
+			return ns.DialContext(ctx, network, address)
+		}
+		return tunnel.DialContext(ctx, network, address)
 	}
 	h, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -883,14 +898,14 @@ func (d *Device) DialContext(ctx context.Context, network, address string) (net.
 	}
 	if ip, err := netip.ParseAddr(h); err == nil {
 		if d.InTunnel(ip) {
-			return ns.DialContext(ctx, network, address)
+			return inTunnel(ctx, network, address)
 		}
 		return host.DialContext(ctx, network, address)
 	}
 	if ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h); err == nil {
 		for _, ip := range ips {
 			if d.InTunnel(ip) {
-				return ns.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+				return inTunnel(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 			}
 		}
 	}

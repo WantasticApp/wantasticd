@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 // defaultGateway returns the IPv4 default gateway. Linux (including OpenWrt)
@@ -50,9 +52,10 @@ func parseProcNetRoute(r io.Reader) (netip.Addr, error) {
 	return netip.Addr{}, errors.New("no default IPv4 gateway")
 }
 
-// localIPFor returns the local address the system uses to reach dst.
+// localIPFor returns the local address the system uses to reach dst on the
+// host's network (the socket is protected: on Android not the VPN's route).
 func localIPFor(dst netip.Addr) (netip.Addr, error) {
-	conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(dst, 9)))
+	conn, err := sockprotect.Dialer(nil).Dial("udp4", netip.AddrPortFrom(dst, 9).String())
 	if err != nil {
 		return netip.Addr{}, err
 	}

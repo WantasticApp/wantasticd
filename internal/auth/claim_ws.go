@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 func WaitClaimConfig(ctx context.Context, portalURL, hashedDeviceID, publicKey string) (*ClaimConfig, error) {
@@ -18,6 +20,9 @@ func WaitClaimConfig(ctx context.Context, portalURL, hashedDeviceID, publicKey s
 	}
 
 	dialer := *websocket.DefaultDialer
+	// The zero net.Dialer the websocket package would use, protected
+	// (Android: the claim reaches the console outside the app's VPN).
+	dialer.NetDialContext = sockprotect.Dialer(nil).DialContext
 	dialer.HandshakeTimeout = 15 * time.Second
 	if insecureSkipVerify {
 		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec

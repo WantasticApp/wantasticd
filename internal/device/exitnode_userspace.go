@@ -21,6 +21,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
 const (
@@ -104,7 +106,9 @@ func newUserspaceExit(mtu int, send func([]byte) bool) (*userspaceExit, error) {
 		{Destination: header.IPv6EmptySubnet, NIC: uxNIC},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	dialer := &net.Dialer{Timeout: uxDialTimeout, KeepAlive: 30 * time.Second, Control: exitIPv6SocketControl()}
+	// Flows leave from this host's own sockets, protected so they never
+	// loop into the app's VPN (Android).
+	dialer := sockprotect.Dialer(&net.Dialer{Timeout: uxDialTimeout, KeepAlive: 30 * time.Second, Control: exitIPv6SocketControl()})
 	u := &userspaceExit{stack: s, ep: ep, send: send, ctx: ctx, cancel: cancel, echo: newICMPEchoer(), pings: make(chan struct{}, 64), dial: dialer.DialContext, udpFlows: make(chan struct{}, uxMaxUDPFlows)}
 	u.isOwn, u.landed = u.hostAddress, landedOnHost
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, uxTCPMaxInFlight, u.handleTCP).HandlePacket)

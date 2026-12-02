@@ -10,18 +10,33 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"wantastic-agent/internal/device/wireguard-go/conn"
+	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
 	"wantastic-agent/internal/exitnode"
+	"wantastic-agent/internal/platform/sockprotect"
 )
 
-// Embedded mode: the engine runs inside an app extension (the macOS packet
-// tunnel provider) that owns the utun and applies addresses, routes and DNS
-// itself. The device then never creates or configures an interface and never
-// runs route, firewall or DNS commands; it records the routes it would have
-// installed, and the extension reads them back through NetworkSettings. Only
-// darwin can switch it on (EnableEmbedded); elsewhere Embedded is always false.
+// Embedded mode: the engine runs inside an app's tunnel host (the macOS and
+// iOS packet tunnel provider, the Android VpnService) that owns the TUN and
+// applies addresses, routes and DNS itself. The device then never creates or
+// configures an interface and never runs route, firewall or DNS commands; it
+// records the routes it would have installed, and the host reads them back
+// through NetworkSettings. Only darwin, ios and android can switch it on
+// (EnableEmbedded); elsewhere Embedded is always false.
+
+func init() {
+	// Every WireGuard socket, the rebinds of NetworkChanged included, is
+	// handed to the host's protect hook before it binds (a no-op without
+	// one; docs/embed-core-contract.md §6).
+	conn.AddControlFn(sockprotect.Control)
+	// So are the sockets P2P NAT classification opens itself (the Rung 3b
+	// allocation sample and the egress check), which must leave on the
+	// physical network like the WireGuard socket they are compared with.
+	wgdevice.SetP2PSocketControl(sockprotect.Control)
+}
 
 // NetworkSettings is what the host of an embedded engine applies to its
-// tunnel interface (apple/CONTRACT.md A.5).
+// tunnel interface (docs/embed-core-contract.md §8).
 type NetworkSettings struct {
 	Addresses      []string `json:"addresses"`
 	MTU            int      `json:"mtu"`
@@ -38,9 +53,21 @@ type NetworkSettings struct {
 // embeddedHost is the embedded-mode state: the host's TUN fd and the routes
 // recorded in place of route commands.
 type embeddedHost struct {
-	tunFD int
 	// onChange is called after the recorded routes changed. It must not block.
 	onChange func()
+
+	tunMu sync.Mutex
+	// tunFD is the fd a tunnel start opens (a duplicate of): the one given
+	// to EnableEmbedded or the last one given to SetEmbeddedTUN; -1 while
+	// the host has not handed one over.
+	tunFD int
+	// ownFD is set when tunFD came through SetEmbeddedTUN: the core closes it.
+	ownFD bool
+	// swap is set when the TUN may change under a running tunnel (started
+	// with fd -1, or Android): tunnels then run on a swapTUN.
+	swap bool
+	// active is the running tunnel's swapTUN, nil when none runs.
+	active *swapTUN
 
 	mu sync.Mutex
 	// routes are the tunnel routes addRouteOS would have installed: the
@@ -57,7 +84,7 @@ var embedded atomic.Pointer[embeddedHost]
 
 // errEmbeddedExec is returned for any command the exit-node engine tries to
 // run in embedded mode other than the route changes it records.
-var errEmbeddedExec = errors.New("not available inside the app extension")
+var errEmbeddedExec = errors.New("not available inside the app's tunnel host")
 
 // Embedded reports whether the engine runs embedded in an app extension.
 func Embedded() bool { return embedded.Load() != nil }
@@ -118,14 +145,17 @@ func (h *embeddedHost) removeRoute(p netip.Prefix) {
 const embeddedUplink = "embedded-uplink"
 
 // exitHost is the host the exit-node engine acts on: the real machine, or in
-// embedded mode a recorder that turns its route commands into network
-// settings and runs nothing.
+// embedded mode the embedded host, which takes its routes as network
+// settings (exitnode.RouteSink) and runs nothing.
 func (d *Device) exitHost() exitnode.Host {
 	if h := embedded.Load(); h != nil {
 		return exitnode.Host{
-			// The recorder reads the macOS route syntax; embedded mode only
-			// exists on darwin.
+			// The engine plans for darwin (split default, IPv6 reject
+			// routes, no kernel NAT) on every platform; the routes reach the
+			// host through Routes, and the recorder answers the default
+			// route lookup.
 			OS:        "darwin",
+			Routes:    h,
 			Run:       h.recordExitCmd,
 			ReadFile:  func(string) ([]byte, error) { return nil, errEmbeddedExec },
 			WriteFile: func(string, []byte) error { return errEmbeddedExec },
@@ -135,10 +165,37 @@ func (d *Device) exitHost() exitnode.Host {
 	return exitnode.SystemHost(runtime.GOOS)
 }
 
+// AddRoute records an exit-node client route (exitnode.RouteSink): through
+// the tunnel, pinned to the uplink or rejected.
+func (h *embeddedHost) AddRoute(dst netip.Prefix, kind exitnode.RouteKind) {
+	dst = dst.Masked()
+	h.mu.Lock()
+	old, had := h.exit[dst]
+	h.exit[dst] = kind
+	h.mu.Unlock()
+	if !had || old != kind {
+		h.changed()
+	}
+}
+
+// DeleteRoute forgets an exit-node client route (exitnode.RouteSink).
+func (h *embeddedHost) DeleteRoute(dst netip.Prefix) {
+	dst = dst.Masked()
+	h.mu.Lock()
+	_, had := h.exit[dst]
+	delete(h.exit, dst)
+	h.mu.Unlock()
+	if had {
+		h.changed()
+	}
+}
+
 // recordExitCmd stands in for /sbin/route. "get default" reports
-// embeddedUplink; "add"/"delete" record the route by kind: through the
-// tunnel ("-interface <tun>"), pinned to the uplink (a gateway, or
-// "-interface embedded-uplink") or rejected ("-reject"). Anything else fails.
+// embeddedUplink; "add"/"delete" record the route by kind as AddRoute and
+// DeleteRoute do: through the tunnel ("-interface <tun>"), pinned to the
+// uplink (a gateway, or "-interface embedded-uplink") or rejected
+// ("-reject"). Anything else fails. The exit engine sends its routes through
+// RouteSink; route commands come only from older callers and tests.
 func (h *embeddedHost) recordExitCmd(c exitnode.Cmd) ([]byte, error) {
 	a := c.Args
 	if c.Name != "/sbin/route" || len(a) < 3 || a[0] != "-n" {
@@ -163,16 +220,10 @@ func (h *embeddedHost) recordExitCmd(c exitnode.Cmd) ([]byte, error) {
 	case len(rest) == 2 && rest[0] == "-interface" && rest[1] != embeddedUplink:
 		kind = exitnode.RouteTunnel
 	}
-	h.mu.Lock()
-	old, had := h.exit[dst]
 	if a[1] == "add" {
-		h.exit[dst] = kind
+		h.AddRoute(dst, kind)
 	} else {
-		delete(h.exit, dst)
-	}
-	h.mu.Unlock()
-	if a[1] == "add" && (!had || old != kind) || a[1] == "delete" && had {
-		h.changed()
+		h.DeleteRoute(dst)
 	}
 	return nil, nil
 }
@@ -182,7 +233,8 @@ func (h *embeddedHost) recordExitCmd(c exitnode.Cmd) ([]byte, error) {
 var networkChangeMu sync.Mutex
 
 // NetworkChanged reacts to a change of the host's network path (the request
-// op "network.changed", sent by the macOS app extension from NWPathMonitor):
+// op "network.changed", sent by the macOS extension from NWPathMonitor and by
+// the Android service from ConnectivityManager):
 // the WireGuard sockets are opened again, so the IPv6 socket follows the new
 // uplink (on macOS it is pinned to an interface and a source address), and
 // the hub link goes back to UDP (a TCP fallback chosen on the old path

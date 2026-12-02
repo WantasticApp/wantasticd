@@ -1,6 +1,6 @@
 //go:build darwin
 
-package main
+package embedcore
 
 import (
 	"encoding/base64"
@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// TestEmbeddedWritesOnlyStateDir checks apple/CONTRACT.md "no files outside
-// the App Group container": with HOME, TMPDIR and the working directory
+// TestEmbeddedWritesOnlyStateDir checks docs/embed-core-contract.md §4 "no
+// files outside the state directory": with HOME, TMPDIR and the working directory
 // pointing at empty directories, a session (start, the ops, WUSP warmup,
 // stop) leaves all three empty. Daemon fallbacks such as the IPC port file
 // in os.TempDir, the WUSP transfer directory, exitnode.json beside an
@@ -32,7 +32,7 @@ func TestEmbeddedWritesOnlyStateDir(t *testing.T) {
 	t.Chdir(cwd)
 
 	cfg, _ := json.Marshal(map[string]any{
-		"device_id":   "applecore-statedir-test",
+		"device_id":   "embedcore-statedir-test",
 		"private_key": base64.StdEncoding.EncodeToString(clientPriv[:]),
 		"server": map[string]any{
 			"endpoint":             "127.0.0.1",

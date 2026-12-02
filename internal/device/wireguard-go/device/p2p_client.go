@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"wantastic-agent/internal/device/wireguard-go/conn"
+	"wantastic-agent/internal/platform/sockprotect"
 
 	"golang.org/x/crypto/blake2s"
 )
@@ -175,6 +176,9 @@ type P2PClient struct {
 
 	droppedControl  atomic.Uint64
 	droppedAttempts atomic.Uint64
+
+	// phase2 is NAT classification and outcome reporting (p2p_phase2.go).
+	phase2 p2pPhase2
 }
 
 type DiscoveredPeer struct {
@@ -202,6 +206,8 @@ type DiscoveredPeer struct {
 	// permitted) since the last relay with the peer's endpoints. They back
 	// off like failed attempts but use up no attempt.
 	declines int
+	// declineUntil is the hold a PunchDecline asked for (Phase 2 hubs).
+	declineUntil time.Time
 
 	// lastTxBytes/lastTxAt track when this side last sent on a direct
 	// path, for p2pDirectKeepalive.
@@ -249,6 +255,11 @@ type P2PSession struct {
 	createdAt   time.Time
 	promotedAt  time.Time
 	lastReply   time.Time
+	// punchesSent counts this attempt's punch packets, and peerFacing is
+	// where the peer's first authenticated punch came from (Rung 3c), for
+	// PunchOutcome. peerFacing is guarded by the client's mu.
+	punchesSent atomic.Uint32
+	peerFacing  net.UDPAddr
 }
 
 func (s *P2PSession) acceptsNonce(nonce [8]byte) bool {
@@ -361,6 +372,7 @@ func (c *P2PClient) Start() {
 			c.startWorker(c.promotionWorker)
 		}
 		c.startWorker(c.maintenanceLoop)
+		c.startPhase2()
 		c.register()
 		c.mu.Lock()
 		c.netChangeCandidates = append([]net.UDPAddr{}, c.registeredLocal...)
@@ -383,6 +395,7 @@ func (c *P2PClient) Close() {
 		// Packet-path consumers must stop treating any peer as direct as soon
 		// as this client begins shutting down.
 		c.destinations.Store(nil)
+		c.stopPhase2()
 		c.cancel()
 		c.mu.Lock()
 		for _, session := range c.sessions {
@@ -480,7 +493,9 @@ func (c *P2PClient) getDefaultLocalIP6() net.IP {
 // defaultRouteSource asks the routing table for the source address towards
 // target. Connecting a UDP socket sends nothing.
 func defaultRouteSource(network, target string) net.IP {
-	conn, err := net.Dial(network, target)
+	// Protected (Android), so the route lookup is the physical network's,
+	// not the tunnel's.
+	conn, err := sockprotect.Dialer(nil).Dial(network, target)
 	if err != nil {
 		return nil
 	}
@@ -827,6 +842,10 @@ func (c *P2PClient) HandleMessage(msg *P2PMessage) {
 		c.handlePunchRelay(msg)
 	case P2PSubtypePeerNames:
 		c.handlePeerNames(msg)
+	case P2PSubtypeHubCaps:
+		c.handleHubCaps(msg)
+	case P2PSubtypePunchDecline:
+		c.handlePunchDecline(msg)
 	case P2PSubtypeHeartbeat:
 	}
 }
@@ -899,6 +918,8 @@ func (c *P2PClient) handleRegisterAck(msg *P2PMessage) {
 	}
 	c.device.log.Verbosef("[P2P] Registered with server. My ID: %d observed=%v", msg.TargetID, observedAddr)
 	c.requestPeerList()
+	c.phase2Resync(previousID != 0 && previousID != msg.TargetID)
+	c.phase2Tick()
 	for peerID := range pending {
 		c.mu.Lock()
 		peer := c.peers[peerID]
@@ -1103,7 +1124,11 @@ func (c *P2PClient) handlePeerList(msg *P2PMessage) {
 
 	if renumbered {
 		// Peers moving to new IDs means the coordinator restarted and lost
-		// our candidates as well.
+		// our candidates as well, and our NAT report (sent again after the
+		// RegisterAck).
+		c.phase2.mu.Lock()
+		c.phase2.resync = true
+		c.phase2.mu.Unlock()
 		c.reregister.Store(true)
 	}
 	for _, peerID := range retry {
@@ -1251,6 +1276,9 @@ func (c *P2PClient) retryAtLocked(peer *DiscoveredPeer) time.Time {
 	if window := peer.punchRequestedAt.Add(p2pCoordinatorWindow); window.After(at) {
 		// The coordinator would not answer a repeat inside its window.
 		at = window
+	}
+	if peer.declineUntil.After(at) {
+		at = peer.declineUntil
 	}
 	if result, ok := c.pairMemory[peer.PublicKey]; ok && !peer.PublicKey.IsZero() &&
 		result.epoch == c.epoch && result.peerObserved == peer.ObservedAddr.String() {
@@ -1781,6 +1809,7 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 			return false
 		}
 		_ = c.device.net.bind.Send(buffers, target)
+		job.session.punchesSent.Add(1)
 		return true
 	}
 	for round := 0; ; round++ {
@@ -1807,11 +1836,15 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 				}
 			} else {
 				peer := c.peers[job.peerID]
-				if c.failPunchSessionIfCurrentLocked(peer, job.session, now) {
+				failed := c.failPunchSessionIfCurrentLocked(peer, job.session, now)
+				if failed {
 					c.device.log.Verbosef("[P2P] Punch timeout for peer %d after %d targets — retry in ~%s",
 						job.peerID, len(job.targets), c.retryAtLocked(peer).Sub(now).Round(time.Second))
 				}
 				c.mu.Unlock()
+				if failed {
+					c.reportPunchOutcome(job.peerID, job.session, punchOutcomeRelay, punchStageAttempted, netip.AddrPort{})
+				}
 				return
 			}
 		}
@@ -2118,6 +2151,10 @@ func (c *P2PClient) GetEndpoint(peerID uint32) conn.Endpoint {
 }
 
 func (c *P2PClient) sendToServer(msg *P2PMessage) {
+	if hook := c.phase2.toServer; hook != nil {
+		hook(msg)
+		return
+	}
 	c.mu.RLock()
 	serverKey := c.serverPeerKey
 	c.mu.RUnlock()
@@ -2216,6 +2253,7 @@ func (c *P2PClient) HandlePunch(packet []byte, addr *net.UDPAddr) {
 	startPromotion := !session.Promoting
 	var job p2pPromotionJob
 	if startPromotion {
+		session.peerFacing = normalizeUDPAddr(*addr)
 		// The punch loop keeps running until validation ends.
 		session.Established = true // authenticated punch path is bidirectional
 		session.Promoting = true
@@ -2391,6 +2429,8 @@ func (c *P2PClient) validateAndPromote(job p2pPromotionJob) {
 				c.restoreRelayRoute(job.assignedIP, job.relayPeer)
 				return
 			}
+			c.reportPunchOutcome(job.peerID, job.session, punchOutcomeDirect, punchStagePromoted,
+				endpointAddrPort(job.endpoint.DstToString()))
 			c.device.log.Verbosef(
 				"[P2P] Direct path established with peer %d at %s in %s",
 				job.peerID,
@@ -2467,6 +2507,9 @@ func (c *P2PClient) failDirectPromotion(job p2pPromotionJob, cause error) {
 	}
 	c.mu.Unlock()
 	job.session.signalDone()
+	if removeCandidate {
+		c.reportPunchOutcome(job.peerID, job.session, punchOutcomeRelay, punchStagePunchReceived, netip.AddrPort{})
+	}
 	if removeCandidate && !job.publicKey.IsZero() {
 		c.device.RemovePeer(job.publicKey)
 		c.restoreRelayRoute(job.assignedIP, job.relayPeer)
@@ -2645,6 +2688,7 @@ func (c *P2PClient) maintenanceLoop() {
 		if c.peerListDue(time.Now()) {
 			c.requestPeerList()
 		}
+		c.phase2Tick()
 
 		var removeDirect []p2pDirectTeardown
 		var keepalive []*Peer

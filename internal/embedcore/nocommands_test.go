@@ -1,6 +1,6 @@
 //go:build darwin
 
-package main
+package embedcore
 
 import (
 	"encoding/base64"
@@ -14,8 +14,8 @@ import (
 
 // commandShims are the tools the daemon runs by name on macOS: route, DNS,
 // firewall and interface setup, the updater and launchd, and the WUSP host
-// collectors. None may run inside the app extension (apple/CONTRACT.md:
-// "no subprocesses").
+// collectors. None may run inside the app extension
+// (docs/embed-core-contract.md §4: "no subprocesses").
 var commandShims = []string{
 	"route", "ifconfig", "networksetup", "scutil", "pfctl", "sysctl", "launchctl",
 	"socketfilterfw", "dscacheutil", "killall", "osascript", "open", "installer",
@@ -55,7 +55,7 @@ func TestEmbeddedRunsNoCommands(t *testing.T) {
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	tunFD, _ := socketpair(t)
 	cfg, _ := json.Marshal(map[string]any{
-		"device_id":   "applecore-nocmd-test",
+		"device_id":   "embedcore-nocmd-test",
 		"private_key": base64.StdEncoding.EncodeToString(clientPriv[:]),
 		"server": map[string]any{
 			"endpoint":             "127.0.0.1",

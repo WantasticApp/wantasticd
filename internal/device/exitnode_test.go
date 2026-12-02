@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"wantastic-agent/internal/device/wireguard-go/tun"
+	"wantastic-agent/internal/exitnode"
 )
 
 func ipv4Packet(src, dst string) []byte {
@@ -134,5 +135,28 @@ func TestSortCandidates(t *testing.T) {
 func TestExitStatePathNextToConfig(t *testing.T) {
 	if p := exitStatePath("/etc/wantasticd/config.json"); p != "/etc/wantasticd/exitnode.json" {
 		t.Fatal(p)
+	}
+}
+
+func TestIPv6ExitAliasRequiresDirectPeer(t *testing.T) {
+	guard := newExitGuard()
+	guard.allow.Store(true)
+	identity := netip.MustParseAddr("10.255.255.44")
+	packet := make([]byte, 40)
+	packet[0] = 0x60
+	copy(packet[8:24], exitnode.PeerIPv6(identity).AsSlice())
+	copy(packet[24:40], netip.MustParseAddr("2606:4700:4700::1111").AsSlice())
+
+	if guard.forwardable(packet, 100) {
+		t.Fatal("forwarded IPv6 without a direct path")
+	}
+	direct := func(ip netip.Addr) bool { return ip == identity }
+	guard.directPath.Store(&direct)
+	if !guard.forwardable(packet, 101) {
+		t.Fatal("refused IPv6 from the direct peer")
+	}
+	copy(packet[24:40], netip.MustParseAddr("fd00::1").AsSlice())
+	if guard.forwardable(packet, 102) {
+		t.Fatal("an exit-only alias must not grant LAN access")
 	}
 }

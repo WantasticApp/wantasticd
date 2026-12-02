@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 )
 
 // unixEchoer pings with an unprivileged ICMP datagram socket (macOS, and
@@ -28,10 +29,21 @@ func newICMPEchoer() icmpEchoer {
 }
 
 func (e unixEchoer) echo(dst netip.Addr, payload []byte, timeout time.Duration) bool {
-	if !dst.Is4() || len(payload) > 1472 {
+	if len(payload) > 1452 && dst.Is6() || len(payload) > 1472 {
 		return false
 	}
-	c, err := icmp.ListenPacket(e.network, "0.0.0.0")
+	network, bind, proto := e.network, "0.0.0.0", 1
+	var requestType, replyType icmp.Type = ipv4.ICMPTypeEcho, ipv4.ICMPTypeEchoReply
+	if dst.Is6() {
+		bind, proto = "::", 58
+		requestType, replyType = ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
+		if e.network == "udp4" {
+			network = "udp6"
+		} else {
+			network = "ip6:ipv6-icmp"
+		}
+	}
+	c, err := icmp.ListenPacket(network, bind)
 	if err != nil {
 		return false
 	}
@@ -39,12 +51,13 @@ func (e unixEchoer) echo(dst netip.Addr, payload []byte, timeout time.Duration) 
 	// Linux rewrites the ID of datagram pings to the socket's port, so the
 	// reply is matched on sequence and data, and on ID only with raw sockets.
 	id, seq := rand.IntN(0xffff), rand.IntN(0xffff)
-	req, err := (&icmp.Message{Type: ipv4.ICMPTypeEcho, Body: &icmp.Echo{ID: id, Seq: seq, Data: payload}}).Marshal(nil)
+	req, err := (&icmp.Message{Type: requestType, Body: &icmp.Echo{ID: id, Seq: seq, Data: payload}}).Marshal(nil)
 	if err != nil {
 		return false
 	}
 	var to net.Addr = &net.UDPAddr{IP: dst.AsSlice()}
-	if e.network != "udp4" {
+	raw := network != "udp4" && network != "udp6"
+	if raw {
 		to = &net.IPAddr{IP: dst.AsSlice()}
 	}
 	if _, err := c.WriteTo(req, to); err != nil {
@@ -63,17 +76,17 @@ func (e unixEchoer) echo(dst netip.Addr, payload []byte, timeout time.Duration) 
 		}
 		msg := buf[:n]
 		// macOS hands datagram pings back with their IP header.
-		if len(msg) >= 20 && msg[0]>>4 == 4 {
+		if dst.Is4() && len(msg) >= 20 && msg[0]>>4 == 4 {
 			if ihl := int(msg[0]&0x0f) * 4; ihl >= 20 && len(msg) >= ihl {
 				msg = msg[ihl:]
 			}
 		}
-		m, err := icmp.ParseMessage(1, msg)
-		if err != nil || m.Type != ipv4.ICMPTypeEchoReply {
+		m, err := icmp.ParseMessage(proto, msg)
+		if err != nil || m.Type != replyType {
 			continue
 		}
 		body, ok := m.Body.(*icmp.Echo)
-		if !ok || body.Seq != seq || !bytes.Equal(body.Data, payload) || (e.network != "udp4" && body.ID != id) {
+		if !ok || body.Seq != seq || !bytes.Equal(body.Data, payload) || (raw && body.ID != id) {
 			continue
 		}
 		return true

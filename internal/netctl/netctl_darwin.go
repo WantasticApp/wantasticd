@@ -38,7 +38,7 @@ func (c *darwinController) AddrAdd(ifname string, addr netip.Prefix) error {
 		return exec.Command("ifconfig", ifname, "inet", ip, ip, "netmask", "255.255.255.255", "up").Run()
 	}
 	bits := fmt.Sprintf("%d", addr.Bits())
-	return exec.Command("ifconfig", ifname, "inet6", ip, bits, "up").Run()
+	return exec.Command("ifconfig", ifname, "inet6", ip, "prefixlen", bits, "alias").Run()
 }
 
 func (c *darwinController) AddrDel(ifname string, addr netip.Prefix) error {

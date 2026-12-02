@@ -10,6 +10,8 @@ import (
 // RouteKind says where a planned route points.
 type RouteKind string
 
+const ExitIPv6Internet = "2000::/3"
+
 const (
 	// RouteTunnel sends the prefix into the tunnel interface.
 	RouteTunnel RouteKind = "tunnel"
@@ -49,7 +51,8 @@ var (
 type ClientPlan struct {
 	// Bypass are the addresses the tunnel itself talks to: the hub, the exit
 	// peer's endpoint and other P2P endpoints/candidates.
-	Bypass []netip.Addr
+	Bypass   []netip.Addr
+	Critical map[netip.Addr]bool
 	// OnLink reports whether an address is reachable on a directly connected
 	// (non-tunnel) subnet; such addresses must not be pinned to the gateway.
 	OnLink func(netip.Addr) bool
@@ -57,7 +60,8 @@ type ClientPlan struct {
 	Overlay []netip.Prefix
 	// BlockIPv6 installs reject routes for global IPv6 so it cannot leak
 	// around an IPv4-only exit.
-	BlockIPv6 bool
+	BlockIPv6  bool
+	TunnelIPv6 bool
 	// MaxBypass caps host routes (0 = 64).
 	MaxBypass int
 }
@@ -73,7 +77,7 @@ func PlanClientRoutes(p ClientPlan) []Route {
 	var bypass []netip.Addr
 	for _, a := range p.Bypass {
 		a = a.Unmap()
-		if !a.Is4() || seen[a] || !bypassable(a) {
+		if (!a.Is4() && !p.TunnelIPv6) || seen[a] || !bypassable(a) {
 			continue
 		}
 		if inAny(a, p.Overlay) || (p.OnLink != nil && p.OnLink(a)) {
@@ -82,18 +86,25 @@ func PlanClientRoutes(p ClientPlan) []Route {
 		seen[a] = true
 		bypass = append(bypass, a)
 	}
-	sort.Slice(bypass, func(i, j int) bool { return bypass[i].Less(bypass[j]) })
+	sort.Slice(bypass, func(i, j int) bool {
+		if p.Critical[bypass[i]] != p.Critical[bypass[j]] {
+			return p.Critical[bypass[i]]
+		}
+		return bypass[i].Less(bypass[j])
+	})
 	if len(bypass) > max {
 		bypass = bypass[:max]
 	}
 	out := make([]Route, 0, len(bypass)+4)
 	for _, a := range bypass {
-		out = append(out, Route{Dst: netip.PrefixFrom(a, 32), Kind: RouteBypass})
+		out = append(out, Route{Dst: netip.PrefixFrom(a, a.BitLen()), Kind: RouteBypass})
 	}
 	for _, p := range splitV4 {
 		out = append(out, Route{Dst: p, Kind: RouteTunnel})
 	}
-	if p.BlockIPv6 {
+	if p.TunnelIPv6 {
+		out = append(out, Route{Dst: netip.MustParsePrefix(ExitIPv6Internet), Kind: RouteTunnel})
+	} else if p.BlockIPv6 {
 		for _, p := range splitV6 {
 			out = append(out, Route{Dst: p, Kind: RouteReject})
 		}
@@ -214,13 +225,17 @@ func routeCmd(goos string, r Route, tun string, gw Gateway, add bool) (Cmd, erro
 			return Cmd{Name: "ip", Args: []string{"-6", "route", op, "unreachable", dst}}, nil
 		}
 	case "windows":
+		af := "ipv4"
+		if r.Dst.Addr().Is6() {
+			af = "ipv6"
+		}
 		op := "delete"
 		if add {
 			op = "add"
 		}
 		switch r.Kind {
 		case RouteTunnel:
-			args := []string{"interface", "ipv4", op, "route", "prefix=" + dst, "interface=" + tun}
+			args := []string{"interface", af, op, "route", "prefix=" + dst, "interface=" + tun}
 			if add {
 				args = append(args, "metric=5", "store=active")
 			}
@@ -229,7 +244,7 @@ func routeCmd(goos string, r Route, tun string, gw Gateway, add bool) (Cmd, erro
 			if gw.IfIndex <= 0 || !gw.Addr.IsValid() {
 				return Cmd{}, fmt.Errorf("no gateway for bypass route %s", dst)
 			}
-			args := []string{"interface", "ipv4", op, "route", "prefix=" + dst, "interface=" + strconv.Itoa(gw.IfIndex), "nexthop=" + gw.Addr.String()}
+			args := []string{"interface", af, op, "route", "prefix=" + dst, "interface=" + strconv.Itoa(gw.IfIndex), "nexthop=" + gw.Addr.String()}
 			if add {
 				args = append(args, "store=active")
 			}

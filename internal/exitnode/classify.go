@@ -83,3 +83,22 @@ func NextPhase(h PathHealth, now time.Time) (ClientPhase, string) {
 	}
 	return PhaseActive, ""
 }
+
+// PeerIPv6 encodes the coordinator-assigned IPv4 identity as an exit-only ULA.
+// The exit installs the /128 on that authenticated peer's WireGuard entry.
+var exitPeerIPv6 = netip.MustParsePrefix("fd79:616e:7461:7374:6963:1::/96")
+
+func PeerIPv6(ip netip.Addr) netip.Addr {
+	b := exitPeerIPv6.Addr().As16()
+	v4 := ip.As4()
+	copy(b[12:], v4[:])
+	return netip.AddrFrom16(b)
+}
+
+func ExitPeerIPv4(ip netip.Addr) (netip.Addr, bool) {
+	if !exitPeerIPv6.Contains(ip) {
+		return netip.Addr{}, false
+	}
+	b := ip.As16()
+	return netip.AddrFrom4([4]byte(b[12:])), true
+}

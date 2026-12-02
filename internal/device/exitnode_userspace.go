@@ -104,7 +104,7 @@ func newUserspaceExit(mtu int, send func([]byte) bool) (*userspaceExit, error) {
 		{Destination: header.IPv6EmptySubnet, NIC: uxNIC},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	dialer := &net.Dialer{Timeout: uxDialTimeout, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: uxDialTimeout, KeepAlive: 30 * time.Second, Control: exitIPv6SocketControl()}
 	u := &userspaceExit{stack: s, ep: ep, send: send, ctx: ctx, cancel: cancel, echo: newICMPEchoer(), pings: make(chan struct{}, 64), dial: dialer.DialContext, udpFlows: make(chan struct{}, uxMaxUDPFlows)}
 	u.isOwn, u.landed = u.hostAddress, landedOnHost
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, uxTCPMaxInFlight, u.handleTCP).HandlePacket)
@@ -133,7 +133,10 @@ func (u *userspaceExit) inject(pkt []byte) {
 		proto = header.IPv4ProtocolNumber
 	case 6:
 		if isICMPv6EchoRequest(pkt) {
-			return // no IPv6 ping through the userspace exit
+			if u.echo != nil {
+				u.ping(append([]byte(nil), pkt...))
+			}
+			return
 		}
 		proto = header.IPv6ProtocolNumber
 	default:
@@ -352,6 +355,13 @@ func (u *userspaceExit) ping(pkt []byte) {
 	go func() {
 		defer u.wg.Done()
 		defer func() { <-u.pings }()
+		if pkt[0]>>4 == 6 {
+			dst, reply := icmpv6EchoReply(pkt)
+			if reply != nil && u.echo.echo(dst, reply[header.IPv6MinimumSize+header.ICMPv6MinimumSize:], 3*time.Second) && u.ctx.Err() == nil {
+				u.send(reply)
+			}
+			return
+		}
 		dst, payload, ok := icmpv4EchoTarget(pkt)
 		if !ok || !u.echo.echo(dst, payload, 3*time.Second) || u.ctx.Err() != nil {
 			return
@@ -438,4 +448,25 @@ func checksum(b []byte) uint16 {
 		sum = sum>>16 + sum&0xffff
 	}
 	return uint16(sum)
+}
+
+func icmpv6EchoReply(request []byte) (netip.Addr, []byte) {
+	if !isICMPv6EchoRequest(request) {
+		return netip.Addr{}, nil
+	}
+	total := header.IPv6MinimumSize + int(header.IPv6(request).PayloadLength())
+	if total < header.IPv6MinimumSize+header.ICMPv6MinimumSize || total > len(request) {
+		return netip.Addr{}, nil
+	}
+	reply := append([]byte(nil), request[:total]...)
+	copy(reply[8:24], request[24:40])
+	copy(reply[24:40], request[8:24])
+	reply[7] = 64
+	ip := header.IPv6(reply)
+	icmp := header.ICMPv6(reply[header.IPv6MinimumSize:])
+	icmp.SetType(header.ICMPv6EchoReply)
+	icmp.SetChecksum(header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
+		Header: icmp, Src: ip.SourceAddress(), Dst: ip.DestinationAddress(),
+	}))
+	return netip.AddrFrom16([16]byte(reply[8:24])), reply
 }

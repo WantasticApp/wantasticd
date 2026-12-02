@@ -17,6 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
@@ -27,15 +28,21 @@ import (
 func peerStack(t *testing.T, ux *userspaceExit, addr netip.Addr) *stack.Stack {
 	t.Helper()
 	s := stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	ep := channel.New(256, 1420, "")
 	if err := s.CreateNIC(1, ep); err != nil {
 		t.Fatal(err)
 	}
-	s.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddrFrom4(addr.As4()).WithPrefix()}, stack.AddressProperties{})
-	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
+	protocol, subnet := ipv4.ProtocolNumber, header.IPv4EmptySubnet
+	if addr.Is6() {
+		protocol, subnet = ipv6.ProtocolNumber, header.IPv6EmptySubnet
+	}
+	if err := s.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: protocol, AddressWithPrefix: tcpip.AddrFromSlice(addr.AsSlice()).WithPrefix()}, stack.AddressProperties{}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetRouteTable([]tcpip.Route{{Destination: subnet, NIC: 1}})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); ep.Close(); s.Close() })
 	go func() {
@@ -52,7 +59,7 @@ func peerStack(t *testing.T, ux *userspaceExit, addr netip.Addr) *stack.Stack {
 	}()
 	ux.send = func(b []byte) bool {
 		pb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), b...))})
-		ep.InjectInbound(header.IPv4ProtocolNumber, pb)
+		ep.InjectInbound(protocol, pb)
 		pb.DecRef()
 		return true
 	}
@@ -63,6 +70,16 @@ func peerStack(t *testing.T, ux *userspaceExit, addr netip.Addr) *stack.Stack {
 // internet address through the exit, which re-opens them from host sockets
 // (pointed at local echo servers here) and carries the replies back.
 func TestUserspaceExitForwardsTCPAndUDP(t *testing.T) {
+	t.Run("IPv4", func(t *testing.T) {
+		testUserspaceExitForwardsTCPAndUDP(t, "10.255.255.9", "93.184.216.34", ipv4.ProtocolNumber)
+	})
+	t.Run("IPv6", func(t *testing.T) {
+		testUserspaceExitForwardsTCPAndUDP(t, "fd79:616e:7461:7374:6963:1:aff:ff09", "2001:db8::443", ipv6.ProtocolNumber)
+	})
+}
+
+func testUserspaceExitForwardsTCPAndUDP(t *testing.T, source, destination string, protocol tcpip.NetworkProtocolNumber) {
+	t.Helper()
 	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -108,12 +125,12 @@ func TestUserspaceExitForwardsTCPAndUDP(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, target)
 	}
-	peer := peerStack(t, ux, netip.MustParseAddr("10.255.255.9"))
-	internet := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{93, 184, 216, 34}), Port: 443}
+	peer := peerStack(t, ux, netip.MustParseAddr(source))
+	internet := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFromSlice(netip.MustParseAddr(destination).AsSlice()), Port: 443}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, err := gonet.DialContextTCP(ctx, peer, internet, ipv4.ProtocolNumber)
+	conn, err := gonet.DialContextTCP(ctx, peer, internet, protocol)
 	if err != nil {
 		t.Fatalf("TCP through the exit: %v", err)
 	}
@@ -127,7 +144,7 @@ func TestUserspaceExitForwardsTCPAndUDP(t *testing.T) {
 	conn.Close()
 
 	internet.Port = 53
-	uc, err := gonet.DialUDP(peer, nil, &internet, ipv4.ProtocolNumber)
+	uc, err := gonet.DialUDP(peer, nil, &internet, protocol)
 	if err != nil {
 		t.Fatalf("UDP through the exit: %v", err)
 	}
@@ -139,7 +156,7 @@ func TestUserspaceExitForwardsTCPAndUDP(t *testing.T) {
 	if err != nil || string(buf[:n]) != "query" {
 		t.Fatalf("UDP echo: %q %v", buf[:n], err)
 	}
-	if len(dialed) < 2 || dialed[0] != "tcp 93.184.216.34:443" || dialed[len(dialed)-1] != "udp 93.184.216.34:53" {
+	if len(dialed) < 2 || dialed[0] != "tcp "+net.JoinHostPort(destination, "443") || dialed[len(dialed)-1] != "udp "+net.JoinHostPort(destination, "53") {
 		t.Fatalf("the exit dialed %v, want the peer's real destinations", dialed)
 	}
 }

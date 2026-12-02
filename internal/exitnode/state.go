@@ -3,6 +3,7 @@ package exitnode
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 )
@@ -17,12 +18,15 @@ type State struct {
 	Use string `json:"use,omitempty"`
 
 	// Installed artifacts (crash cleanup).
-	NAT                *NATState `json:"nat,omitempty"`
-	ClientNAT          *NATState `json:"client_nat,omitempty"`
-	Routes             []Route   `json:"routes,omitempty"`
-	RouteTun           string    `json:"route_tun,omitempty"`
-	RouteGW            Gateway   `json:"route_gw,omitempty"`
-	ServerHadV4Default bool      `json:"server_had_v4_default,omitempty"`
+	NAT                    *NATState    `json:"nat,omitempty"`
+	ClientIPv6             netip.Prefix `json:"client_ipv6,omitempty"`
+	ClientNAT              *NATState    `json:"client_nat,omitempty"`
+	Routes                 []Route      `json:"routes,omitempty"`
+	RouteTun               string       `json:"route_tun,omitempty"`
+	RouteGW                Gateway      `json:"route_gw,omitempty"`
+	RouteGW6               Gateway      `json:"route_gw6,omitempty"`
+	ServerHadExitIPv6Route bool         `json:"server_had_exit_ipv6_route,omitempty"`
+	ServerHadV4Default     bool         `json:"server_had_v4_default,omitempty"`
 }
 
 // LoadState reads path; a missing file is an empty state (exists=false).

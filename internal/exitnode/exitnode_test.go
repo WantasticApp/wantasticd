@@ -557,3 +557,16 @@ func TestIsInternet(t *testing.T) {
 		}
 	}
 }
+
+func TestIPv6ExitPreservesDirectEndpoint(t *testing.T) {
+	endpoint := netip.MustParseAddr("2606:4700::1")
+	routes := PlanClientRoutes(ClientPlan{
+		Bypass:     []netip.Addr{netip.MustParseAddr("192.0.2.1"), endpoint},
+		Critical:   map[netip.Addr]bool{endpoint: true},
+		TunnelIPv6: true, BlockIPv6: true, MaxBypass: 1,
+	})
+	if len(routes) != 4 || routes[0] != (Route{Dst: netip.PrefixFrom(endpoint, 128), Kind: RouteBypass}) ||
+		routes[3] != (Route{Dst: netip.MustParsePrefix(ExitIPv6Internet), Kind: RouteTunnel}) {
+		t.Fatalf("unexpected exit routes: %v", routes)
+	}
+}

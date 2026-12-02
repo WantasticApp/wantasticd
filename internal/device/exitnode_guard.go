@@ -29,7 +29,8 @@ type exitGuard struct {
 	dropped  atomic.Uint64
 
 	// ux, when set, carries exit traffic instead of the OS (Windows).
-	ux atomic.Pointer[userspaceExit]
+	ux  atomic.Pointer[userspaceExit]
+	ux6 atomic.Pointer[userspaceExit]
 
 	// lanUX, when set, carries peers' traffic to this host's shared LANs
 	// (local access on Windows): packets from lanSources to lanRoutes.
@@ -106,13 +107,17 @@ func (g *exitGuard) exitBound(pkt []byte) bool {
 // forwardable reports whether a packet written toward the host may pass.
 func (g *exitGuard) forwardable(pkt []byte, now int64) bool {
 	src, dst, ok := exitnode.PacketAddrs(pkt)
-	if !ok || !exitnode.IsInternet(dst) {
+	if !ok {
 		return true
+	}
+	peer, exitAlias := exitnode.ExitPeerIPv4(src)
+	if !exitnode.IsInternet(dst) {
+		return !exitAlias
 	}
 	if t := g.tenant.Load(); t != nil {
 		for _, p := range *t {
 			if p.Contains(dst) {
-				return true
+				return !exitAlias
 			}
 		}
 	}
@@ -122,6 +127,9 @@ func (g *exitGuard) forwardable(pkt []byte, now int64) bool {
 			log.Printf("[EXIT] Refused internet-bound traffic from peer %s to %s: exit-node is off on this device", src, dst)
 		}
 		return false
+	}
+	if exitAlias {
+		src = peer
 	}
 	check := g.directPath.Load()
 	if check == nil || !(*check)(src) {
@@ -181,19 +189,24 @@ type exitGuardTUN struct {
 func (t *exitGuardTUN) Write(bufs [][]byte, offset int) (int, error) {
 	now := time.Now().Unix()
 	ux := t.guard.ux.Load()
+	ux6 := t.guard.ux6.Load()
 	lan := t.guard.lanUX.Load()
 	keep := bufs
 	filtered := false
 	for i, b := range bufs {
 		pass := len(b) <= offset
+		forwarder := ux
+		if !pass && forwarder == nil && b[offset]>>4 == 6 {
+			forwarder = ux6
+		}
 		if !pass && lan != nil && t.guard.lanBound(b[offset:]) {
 			// Local access: the host does not route; the forwarder does.
 			lan.inject(b[offset:])
-		} else if !pass && ux != nil && t.guard.exitBound(b[offset:]) {
+		} else if !pass && forwarder != nil && t.guard.exitBound(b[offset:]) {
 			// The userspace exit carries it (or the guard refuses it); the
 			// OS has no NAT to do anything useful with it.
 			if t.guard.forwardable(b[offset:], now) {
-				ux.inject(b[offset:])
+				forwarder.inject(b[offset:])
 			}
 		} else if !pass {
 			pass = t.guard.forwardable(b[offset:], now)

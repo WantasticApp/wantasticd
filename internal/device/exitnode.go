@@ -2,6 +2,7 @@ package device
 
 import (
 	"bufio"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"wantastic-agent/internal/device/wireguard-go/conn"
 	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
 	"wantastic-agent/internal/exitnode"
 )
@@ -41,6 +43,7 @@ const (
 
 	exitFlagOffered = 1
 	exitFlagGranted = 2
+	exitFlagIPv6    = 4
 
 	exitReconcileEvery = 2 * time.Second
 	exitEnsureEvery    = 30 * time.Second
@@ -117,6 +120,7 @@ type exitEngine struct {
 	reason         string
 	since          time.Time
 	granted        bool
+	grantedIPv6    bool
 	lastRequest    time.Time
 	lastTry        time.Time
 	retryAt        time.Time // backoff after a failed activation
@@ -222,11 +226,15 @@ func (e *exitEngine) cleanupStale() {
 		log.Printf("[EXIT] Removing %d stale exit-node route(s) from a previous run", len(e.st.Routes))
 		for i := len(e.st.Routes) - 1; i >= 0; i-- {
 			r := e.st.Routes[i]
-			if c, err := exitnode.RouteDelCmd(e.host.OS, r, e.st.RouteTun, e.st.RouteGW); err == nil {
+			if c, err := exitnode.RouteDelCmd(e.host.OS, r, e.st.RouteTun, e.routeGateway(r)); err == nil {
 				_, _ = e.host.Run(c)
 			}
 		}
 		e.st.Routes = nil
+	}
+	if e.st.ClientIPv6.IsValid() {
+		_ = ctl.AddrDel(e.st.RouteTun, e.st.ClientIPv6)
+		e.st.ClientIPv6 = netip.Prefix{}
 	}
 	if e.st.ClientNAT != nil {
 		_ = exitnode.DisableNAT(e.host, *e.st.ClientNAT)
@@ -238,6 +246,7 @@ func (e *exitEngine) cleanupStale() {
 		e.st.NAT = nil
 	}
 	e.st.ServerHadV4Default = false
+	e.st.ServerHadExitIPv6Route = false
 }
 
 func (e *exitEngine) save() {
@@ -342,7 +351,7 @@ func (e *exitEngine) recordTickPanic() (n int, use string, gaveUp bool) {
 	if n >= exitTickPanicGiveup && use != "" {
 		e.st.Use = ""
 		e.useKey = wgdevice.NoisePublicKey{}
-		e.granted = false
+		e.granted, e.grantedIPv6 = false, false
 		e.disabledReason = "exit node disabled after repeated failures"
 		e.setPhaseLocked(exitnode.PhaseOff, "disabled after repeated failures")
 		e.saveLocked()
@@ -438,6 +447,13 @@ func (e *exitEngine) enableOffer() error {
 			return err
 		}
 	}
+	if backend != exitnode.BackendUserspace {
+		if ux, err := newUserspaceExit(e.d.config.Interface.MTU, e.d.injectOutbound); err == nil {
+			e.d.exitGuard.ux6.Store(ux)
+		} else {
+			log.Printf("[EXIT] IPv6 forwarder unavailable: %v", err)
+		}
+	}
 	e.st.NAT = &ns
 	e.st.Offer = true
 	e.offerErr = ""
@@ -456,6 +472,9 @@ func (e *exitEngine) disableOffer() error {
 	e.st.Offer = false
 	e.offerErr = ""
 	e.d.exitGuard.allow.Store(false)
+	if ux := e.d.exitGuard.ux6.Swap(nil); ux != nil {
+		ux.close()
+	}
 	e.d.exitGuard.resetUsers()
 	var err error
 	if e.st.NAT != nil {
@@ -558,7 +577,17 @@ func (d *Device) injectOutbound(pkt []byte) bool {
 	d.mu.RLock()
 	wd := d.device
 	d.mu.RUnlock()
-	return wd != nil && wd.InjectOutbound(pkt)
+	if wd == nil {
+		return false
+	}
+	_, dst, _ := exitnode.PacketAddrs(pkt)
+	if identity, ok := exitnode.ExitPeerIPv4(dst); ok {
+		client := wd.GetP2PClient()
+		if client == nil || !client.HasDirectPathToIP(identity) {
+			return false
+		}
+	}
+	return wd.InjectOutbound(pkt)
 }
 
 func pfConfHasAppleNATAnchor() bool {
@@ -608,19 +637,19 @@ func (e *exitEngine) handleControl(peer *wgdevice.Peer, action TUNControlAction,
 	name := e.d.getPeerHostname(peer.PublicKeyHex())
 	switch action {
 	case TUNControlActionExitRequest:
-		direct := false
+		var directIP netip.Addr
 		if client := e.d.device.GetP2PClient(); client != nil {
 			for _, discovered := range client.GetDiscoveredPeers() {
 				addr, valid := netip.AddrFromSlice(discovered.AssignedIP)
 				if discovered.PublicKey == key && discovered.State == wgdevice.P2PStateEstablished &&
 					valid && client.HasDirectPathToIP(addr.Unmap()) {
-					direct = true
+					directIP = addr.Unmap()
 					break
 				}
 			}
 		}
 		e.mu.Lock()
-		offering := e.st.Offer && e.st.NAT != nil && direct
+		offering := e.st.Offer && e.st.NAT != nil && directIP.IsValid()
 		e.mu.Unlock()
 		flags := byte(0)
 		if offering {
@@ -630,6 +659,14 @@ func (e *exitEngine) handleControl(peer *wgdevice.Peer, action TUNControlAction,
 		case exitOpUse:
 			if offering {
 				flags |= exitFlagGranted
+				if len(data) > 2 && data[2]&exitFlagIPv6 != 0 &&
+					(e.d.exitGuard.ux.Load() != nil || e.d.exitGuard.ux6.Load() != nil) &&
+					hasExitIPv6Route() {
+					alias := exitnode.PeerIPv6(directIP)
+					if err := e.d.device.IpcSet(addAllowedIPCmd(peer.PublicKeyHex(), netip.PrefixFrom(alias, 128).String())); err == nil {
+						flags |= exitFlagIPv6
+					}
+				}
 				log.Printf("[EXIT] Peer %s (%s) requested this device as exit node: granted", peer, orUnknown(name))
 			} else {
 				log.Printf("[EXIT] Peer %s (%s) requested this device as exit node: refused (exit-node is off here)", peer, orUnknown(name))
@@ -646,8 +683,9 @@ func (e *exitEngine) handleControl(peer *wgdevice.Peer, action TUNControlAction,
 		if key == e.useKey && e.st.Use != "" {
 			if granted {
 				e.granted = true
+				e.grantedIPv6 = data[1]&exitFlagIPv6 != 0
 			} else if !offered {
-				e.granted = false
+				e.granted, e.grantedIPv6 = false, false
 			}
 		}
 		e.mu.Unlock()
@@ -706,7 +744,7 @@ func (d *Device) UseExitNode(target string, wait time.Duration) (*ExitUse, error
 	if e.st.Use != ip.String() {
 		e.st.Use = ip.String()
 		e.useKey = dp.PublicKey
-		e.granted = false
+		e.granted, e.grantedIPv6 = false, false
 		e.disabledReason = "" // the user is choosing an exit again; clear any prior auto-disable
 		e.tickPanics = 0
 		delete(e.offered, dp.PublicKey) // wait for a fresh answer
@@ -801,7 +839,7 @@ func (d *Device) ClearExitNode() error {
 	e.releaseLocked()
 	e.st.Use = ""
 	e.useKey = wgdevice.NoisePublicKey{}
-	e.granted = false
+	e.granted, e.grantedIPv6 = false, false
 	e.disabledReason = "" // explicit user action; drop any prior auto-disable notice
 	e.tickPanics = 0
 	e.phase = exitnode.PhaseOff
@@ -908,7 +946,7 @@ func (e *exitEngine) reconcileClient(now time.Time) {
 	if dp != nil {
 		if dp.PublicKey != e.useKey {
 			e.useKey = dp.PublicKey
-			e.granted = false
+			e.granted, e.grantedIPv6 = false, false
 		}
 		if v, ok := e.offered[e.useKey]; ok {
 			health.Offered = &v
@@ -923,7 +961,7 @@ func (e *exitEngine) reconcileClient(now time.Time) {
 			}
 		}
 		if !health.Direct {
-			e.granted = false
+			e.granted, e.grantedIPv6 = false, false
 			if now.Sub(e.lastTry) > 10*time.Second {
 				e.lastTry = now
 				go e.d.device.GetP2PClient().TryP2P(dp.ID)
@@ -931,7 +969,7 @@ func (e *exitEngine) reconcileClient(now time.Time) {
 		} else if !e.granted && now.Sub(e.lastRequest) >= exitRequestEvery {
 			e.lastRequest = now
 			if p := e.d.device.LookupPeer(dp.PublicKey); p != nil {
-				p.SendTUNControl([]byte{byte(TUNControlActionExitRequest), exitOpUse})
+				p.SendTUNControl([]byte{byte(TUNControlActionExitRequest), exitOpUse, exitFlagIPv6})
 			}
 		}
 	}
@@ -1075,6 +1113,25 @@ func (e *exitEngine) overlayPrefixes() []netip.Prefix {
 	return out
 }
 
+// hasExitIPv6Route checks source selection without sending a probe packet.
+func hasExitIPv6Route() bool {
+	dialer := net.Dialer{Timeout: time.Second, Control: exitIPv6SocketControl()}
+	c, err := dialer.DialContext(context.Background(), "udp6", "[2606:4700:4700::1111]:443")
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	ip, ok := netip.AddrFromSlice(c.LocalAddr().(*net.UDPAddr).IP)
+	return ok && exitnode.IsInternet(ip)
+}
+
+func (e *exitEngine) routeGateway(r exitnode.Route) exitnode.Gateway {
+	if r.Dst.Addr().Is6() {
+		return e.st.RouteGW6
+	}
+	return e.st.RouteGW
+}
+
 // activateLocked installs (or refreshes) client routing through dp.
 func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[string]ipcPeer) error {
 	tun := e.d.GetTUNName()
@@ -1089,7 +1146,8 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 	first := len(e.st.Routes) == 0
 
 	// Bypass routes move when the network changes.
-	if !first && (gw != e.st.RouteGW || tun != e.st.RouteTun) {
+	underlayChanged := gw != e.st.RouteGW || tun != e.st.RouteTun
+	if !first && underlayChanged {
 		log.Printf("[EXIT] Default route changed (%s via %s -> %s via %s); re-pinning tunnel endpoints",
 			e.st.RouteGW.Addr, e.st.RouteGW.Interface, gw.Addr, gw.Interface)
 		e.deleteRoutesLocked(func(r exitnode.Route) bool { return r.Kind == exitnode.RouteBypass })
@@ -1101,30 +1159,54 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 	for a := range critical {
 		criticalAddrs = append(criticalAddrs, a)
 	}
-	// Block global IPv6 on every OS (Windows included: an unblocked IPv6
-	// default sent dual-stack sites straight out the physical NIC while the
-	// exit showed "active"), unless the tunnel itself rides on IPv6.
-	blockV6 := exitnode.CanBlockIPv6(criticalAddrs, onLink)
-	if !blockV6 && first {
-		log.Printf("[EXIT] Warning: the hub or exit peer is reached over IPv6; IPv6 is not blocked and may bypass the exit node")
+	tunnelV6 := e.grantedIPv6
+	var gw6 exitnode.Gateway
+	// Keep underlay exceptions ahead of the IPv6 internet route. Cache
+	// the gateway for this activation, like the installed routes themselves.
+	if tunnelV6 {
+		gw6 = e.st.RouteGW6
+		if !gw6.Valid() || underlayChanged {
+			gw6, _ = exitnode.DefaultGateway6(e.host, tun, conn.PreferredIPv6Interface())
+		}
+		if !gw6.Valid() {
+			// An IPv4-only client can use an IPv6 exit. It has no IPv6
+			// underlay to pin, unless a current endpoint requires it.
+			tunnelV6 = exitnode.CanBlockIPv6(criticalAddrs, onLink)
+			addrs = filterIPv4Bypass(addrs)
+		}
 	}
+	if tunnelV6 && !e.st.ClientIPv6.IsValid() {
+		e.st.RouteTun = tun
+		for _, local := range e.d.config.Interface.Addresses {
+			if local.Addr().Is4() {
+				alias := netip.PrefixFrom(exitnode.PeerIPv6(local.Addr()), 128)
+				if err := ctl.AddrAdd(tun, alias); err != nil {
+					return fmt.Errorf("assign exit IPv6 address: %w", err)
+				}
+				e.st.ClientIPv6 = alias
+				break
+			}
+		}
+		tunnelV6 = e.st.ClientIPv6.IsValid()
+	}
+
+	blockV6 := exitnode.CanBlockIPv6(criticalAddrs, onLink)
 	desired := exitnode.PlanClientRoutes(exitnode.ClientPlan{
-		Bypass:    addrs,
-		OnLink:    onLink,
-		Overlay:   e.overlayPrefixes(),
-		BlockIPv6: blockV6,
+		Bypass: addrs, Critical: critical, OnLink: onLink, Overlay: e.overlayPrefixes(),
+		BlockIPv6: blockV6, TunnelIPv6: tunnelV6,
 	})
 
 	if first {
 		if srv, ok := peers[mustHex(e.d.config.Server.PublicKey)]; ok {
 			e.st.ServerHadV4Default = contains(srv.allowedIPs, "0.0.0.0/0")
+			e.st.ServerHadExitIPv6Route = contains(srv.allowedIPs, exitnode.ExitIPv6Internet)
 		}
 	}
 	add, del := exitnode.DiffRoutes(e.st.Routes, desired)
 	for _, r := range del {
 		e.deleteRoutesLocked(func(x exitnode.Route) bool { return x == r })
 	}
-	e.st.RouteTun, e.st.RouteGW = tun, gw
+	e.st.RouteTun, e.st.RouteGW, e.st.RouteGW6 = tun, gw, gw6
 
 	// The exit peer owns 0.0.0.0/0 before the split routes send anything in.
 	// Re-asserted every pass: a re-punch resets the peer's allowed IPs.
@@ -1134,9 +1216,15 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 		}
 		e.allowedSet = true
 	}
+	if tunnelV6 && !contains(peers[exitHex].allowedIPs, exitnode.ExitIPv6Internet) {
+		if err := e.d.device.IpcSet(addAllowedIPCmd(exitHex, exitnode.ExitIPv6Internet)); err != nil {
+			return fmt.Errorf("route IPv6 to the exit peer: %w", err)
+		}
+		e.allowedSet = true
+	}
 	changed := len(del) > 0
 	for _, r := range add {
-		c, err := exitnode.RouteAddCmd(e.host.OS, r, tun, gw)
+		c, err := exitnode.RouteAddCmd(e.host.OS, r, tun, e.routeGateway(r))
 		if err == nil {
 			_, err = e.host.Run(c)
 		}
@@ -1145,7 +1233,7 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 				continue // someone else's route for the same host; leave it
 			}
 			// A stale split/reject route (e.g. on another interface): replace it.
-			if d, derr := exitnode.RouteDelCmd(e.host.OS, exitnode.Route{Dst: r.Dst, Kind: r.Kind}, tun, gw); derr == nil {
+			if d, derr := exitnode.RouteDelCmd(e.host.OS, exitnode.Route{Dst: r.Dst, Kind: r.Kind}, tun, e.routeGateway(r)); derr == nil {
 				_, _ = e.host.Run(exitnode.Cmd{Name: d.Name, Args: stripInterface(d.Args)})
 			}
 			_, err = e.host.Run(c)
@@ -1268,7 +1356,7 @@ func (e *exitEngine) deleteRoutesLocked(match func(exitnode.Route) bool) {
 			kept = append([]exitnode.Route{r}, kept...)
 			continue
 		}
-		if c, err := exitnode.RouteDelCmd(e.host.OS, r, e.st.RouteTun, e.st.RouteGW); err == nil {
+		if c, err := exitnode.RouteDelCmd(e.host.OS, r, e.st.RouteTun, e.routeGateway(r)); err == nil {
 			if _, err := e.host.Run(c); err != nil {
 				log.Printf("[EXIT] Warning: removing %s: %v", r.Dst, err)
 			}
@@ -1285,7 +1373,7 @@ func addAllowedIPCmd(peerHex, prefix string) string {
 
 // deactivateLocked restores normal routing; the exit choice is kept.
 func (e *exitEngine) deactivateLocked(reason string) {
-	if len(e.st.Routes) == 0 && e.st.ClientNAT == nil && !e.allowedSet {
+	if len(e.st.Routes) == 0 && e.st.ClientNAT == nil && !e.allowedSet && !e.st.ClientIPv6.IsValid() {
 		return
 	}
 	// Split default and IPv6 reject first, so nothing is sent into a tunnel
@@ -1294,13 +1382,13 @@ func (e *exitEngine) deactivateLocked(reason string) {
 	if e.d.device != nil {
 		peers := e.ipcPeers()
 		for k, p := range peers {
-			if k == mustHex(e.d.config.Server.PublicKey) || !contains(p.allowedIPs, "0.0.0.0/0") {
+			if k == mustHex(e.d.config.Server.PublicKey) || (!contains(p.allowedIPs, "0.0.0.0/0") && !contains(p.allowedIPs, exitnode.ExitIPv6Internet)) {
 				continue
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "public_key=%s\nupdate_only=true\nreplace_allowed_ips=true\n", k)
 			for _, a := range p.allowedIPs {
-				if a != "0.0.0.0/0" {
+				if a != "0.0.0.0/0" && a != exitnode.ExitIPv6Internet {
 					fmt.Fprintf(&b, "allowed_ip=%s\n", a)
 				}
 			}
@@ -1311,15 +1399,25 @@ func (e *exitEngine) deactivateLocked(reason string) {
 		if e.st.ServerHadV4Default && e.d.config.Server.PublicKey != "" {
 			_ = e.d.device.IpcSet(addAllowedIPCmd(mustHex(e.d.config.Server.PublicKey), "0.0.0.0/0"))
 		}
+		if e.st.ServerHadExitIPv6Route && e.d.config.Server.PublicKey != "" {
+			_ = e.d.device.IpcSet(addAllowedIPCmd(mustHex(e.d.config.Server.PublicKey), exitnode.ExitIPv6Internet))
+		}
+	}
+	if e.st.ClientIPv6.IsValid() {
+		_ = ctl.AddrDel(e.st.RouteTun, e.st.ClientIPv6)
+		e.st.ClientIPv6 = netip.Prefix{}
 	}
 	e.allowedSet = false
 	e.st.ServerHadV4Default = false
+	e.st.ServerHadExitIPv6Route = false
 	e.deleteRoutesLocked(func(exitnode.Route) bool { return true })
 	if e.st.ClientNAT != nil {
 		_ = exitnode.DisableNAT(e.host, *e.st.ClientNAT)
 		e.st.ClientNAT = nil
 	}
-	e.granted = e.granted && reason != "comeback"
+	if reason == "comeback" {
+		e.granted, e.grantedIPv6 = false, false
+	}
 	e.probeGen++
 	e.probeErr = ""
 	log.Printf("[EXIT] Normal routing restored (%s)", reason)
@@ -1512,4 +1610,14 @@ func (e *exitEngine) ipForKey(key [32]byte) string {
 		}
 	}
 	return ""
+}
+
+func filterIPv4Bypass(addrs []netip.Addr) []netip.Addr {
+	out := addrs[:0]
+	for _, addr := range addrs {
+		if addr.Is4() {
+			out = append(out, addr)
+		}
+	}
+	return out
 }

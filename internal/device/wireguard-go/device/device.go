@@ -177,6 +177,9 @@ func (device *Device) SetWUSPHandler(handler func(*Peer, []byte)) {
 	device.wuspHandler = handler
 }
 
+// SetPunchHandler is kept for callers; the handler is never invoked since the
+// unauthenticated 56-byte punch was removed. Punches are the MAC'd 45-byte
+// packets the P2P client handles.
 func (device *Device) SetPunchHandler(handler func(*Peer, []byte)) {
 	device.punchHandler = handler
 }

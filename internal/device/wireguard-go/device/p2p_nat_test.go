@@ -91,10 +91,11 @@ func TestPunchSprayPacing(t *testing.T) {
 	var limiter atomic.Bool
 	start := time.Unix(1000, 0)
 	s := newPunchSpray(70, 2, start, &limiter)
-	if lo, hi := s.step(start, false); hi != lo {
-		t.Fatalf("spray started before the plain punch had its head start")
+	// The easy side speaks first: its spray starts with the attempt.
+	if p2pSprayDelay != 0 {
+		t.Fatalf("spray delayed by %s", p2pSprayDelay)
 	}
-	now := start.Add(p2pSprayDelay)
+	now := start
 	var sent int
 	for i := 0; i < 3; i++ {
 		lo, hi := s.step(now, false)
@@ -227,6 +228,12 @@ type simNAT struct {
 	filter   simFilter
 	preserve bool // a new mapping keeps the internal port when free
 	alloc    func() int
+	// poison: after dropping an unsolicited packet from a source, the NAT
+	// gives later outbound packets to that source a fresh mapping, so the
+	// filter never opens for it on the shared one (seen on home routers in
+	// the CGNAT lab: the hard side speaking first fails 0/N).
+	poison      bool
+	unsolicited map[string]bool
 
 	mappings map[string]int
 	ports    map[int]bool
@@ -238,6 +245,7 @@ func newSimNAT(ip string, edm bool, filter simFilter, preserve bool, alloc func(
 	return &simNAT{
 		ip: net.ParseIP(ip), edm: edm, filter: filter, preserve: preserve, alloc: alloc,
 		mappings: map[string]int{}, ports: map[int]bool{}, inside: map[int]int{}, sent: map[string]bool{},
+		unsolicited: map[string]bool{},
 	}
 }
 
@@ -245,6 +253,8 @@ func (n *simNAT) out(internalPort int, dst net.UDPAddr) net.UDPAddr {
 	key := "*"
 	if n.edm {
 		key = dst.String()
+	} else if n.poison && n.unsolicited[dst.String()] {
+		key = "poisoned|" + dst.String()
 	}
 	port, ok := n.mappings[key]
 	if !ok {
@@ -267,13 +277,17 @@ func (n *simNAT) in(src, dst net.UDPAddr) bool {
 	if !dst.IP.Equal(n.ip) || !n.ports[dst.Port] {
 		return false
 	}
+	pass := true
 	switch n.filter {
 	case filterAddress:
-		return n.sent[fmt.Sprintf("%d|%s", dst.Port, src.IP)]
+		pass = n.sent[fmt.Sprintf("%d|%s", dst.Port, src.IP)]
 	case filterAddressPort:
-		return n.sent[fmt.Sprintf("%d|%s", dst.Port, src.String())]
+		pass = n.sent[fmt.Sprintf("%d|%s", dst.Port, src.String())]
 	}
-	return true
+	if !pass {
+		n.unsolicited[src.String()] = true
+	}
+	return pass
 }
 
 func sequentialPorts(start, step int) func() int {
@@ -394,48 +408,107 @@ func punch(x, y *simSide, dst net.UDPAddr) bool {
 	return x.ingress(reply, src)
 }
 
-// simulatePunch runs both sides' plans with the real round cadence and spray
-// scheduler for one punch timeout. It returns the family of the first
-// working path ("" when none).
+// simulatePunch runs both sides' plans as holePunch does, for one punch
+// timeout: each side's own round schedule (with a hard side's held-back
+// reflexive round), the first-round target limit, prediction pacing, the
+// spray scheduler and the per-agent send bucket. A send that waits for the
+// bucket happens later than its round, in order. It returns the family of
+// the first working path ("" when none).
 func simulatePunch(a, b *simSide, planA, planB punchPlan) string {
 	var limA, limB atomic.Bool
 	start := time.Unix(1000, 0)
-	sprayA := newPunchSpray(len(planA.spray), planA.sweeps, start, &limA)
-	sprayB := newPunchSpray(len(planB.spray), planB.sweeps, start, &limB)
+	type send struct {
+		at  time.Time
+		dst net.UDPAddr
+	}
 	type side struct {
 		x, y           *simSide
 		plan           punchPlan
 		spray          *punchSpray
+		schedule       []time.Duration
+		held           []bool
+		round          int
+		bucket         p2pSendBucket
 		nextPrediction time.Time
+		queue          []send
 	}
-	sides := []side{{x: a, y: b, plan: planA, spray: sprayA}, {x: b, y: a, plan: planB, spray: sprayB}}
-	now := start
-	for round := 0; now.Before(start.Add(p2pPunchTimeout)); round++ {
-		for i := range sides {
-			s := &sides[i]
-			primary := min(s.plan.primaryCount, len(s.plan.targets))
-			if primary <= 0 {
-				primary = len(s.plan.targets)
-			}
-			send := append([]net.UDPAddr(nil), s.plan.targets[:primary]...)
-			if primary < len(s.plan.targets) && !now.Before(s.nextPrediction) {
-				send = append(send, s.plan.targets[primary:]...)
-				s.nextPrediction = now.Add(p2pPredictionInterval)
-			}
-			lo, hi := s.spray.step(now, false)
-			send = append(send, s.plan.spray[lo:hi]...)
-			for _, dst := range send {
-				if punch(s.x, s.y, dst) {
-					if dst.IP.To4() == nil {
-						return "ipv6"
-					}
-					return "ipv4"
-				}
+	newSide := func(x, y *simSide, plan punchPlan, limiter *atomic.Bool) *side {
+		s := &side{x: x, y: y, plan: plan, schedule: punchSchedule(plan.reflexiveDelay), nextPrediction: start,
+			spray: newPunchSpray(len(plan.spray), plan.sweeps, start, limiter)}
+		if plan.reflexiveDelay > 0 {
+			for _, target := range plan.targets {
+				s.held = append(s.held, p2pIsPublicIPv4(target))
 			}
 		}
-		now = now.Add(p2pPunchInterval(round))
+		return s
 	}
-	return ""
+	sides := []*side{newSide(a, b, planA, &limA), newSide(b, a, planB, &limB)}
+	deadline := start.Add(p2pPunchTimeout)
+	var due []int
+	for {
+		// The next event is the earliest queued send or round, either side.
+		var next *side
+		var nextAt time.Time
+		for _, s := range sides {
+			at := start.Add(punchRoundOffset(s.schedule, s.round))
+			if len(s.queue) > 0 && s.queue[0].at.Before(at) {
+				at = s.queue[0].at
+			}
+			if next == nil || at.Before(nextAt) {
+				next, nextAt = s, at
+			}
+		}
+		if !nextAt.Before(deadline) {
+			return ""
+		}
+		s := next
+		if len(s.queue) > 0 && !nextAt.Before(s.queue[0].at) {
+			dst := s.queue[0].dst
+			s.queue = s.queue[1:]
+			if punch(s.x, s.y, dst) {
+				if dst.IP.To4() == nil {
+					return "ipv6"
+				}
+				return "ipv4"
+			}
+			continue
+		}
+		now := nextAt
+		primary := min(s.plan.primaryCount, len(s.plan.targets))
+		if primary <= 0 {
+			primary = len(s.plan.targets)
+		}
+		elapsed := now.Sub(start)
+		predict := primary < len(s.plan.targets) && !now.Before(s.nextPrediction) && elapsed >= s.plan.reflexiveDelay
+		if predict {
+			s.nextPrediction = now.Add(p2pPredictionInterval)
+		}
+		due = punchRoundTargets(due[:0], s.round, elapsed, len(s.plan.targets), primary, predict, s.held, s.plan.reflexiveDelay)
+		dsts := make([]net.UDPAddr, 0, len(due))
+		for _, i := range due {
+			dsts = append(dsts, s.plan.targets[i])
+		}
+		lo, hi := s.spray.step(now, false)
+		dsts = append(dsts, s.plan.spray[lo:hi]...)
+		at := now
+		if len(s.queue) > 0 {
+			at = s.queue[len(s.queue)-1].at
+		}
+		for _, dst := range dsts {
+			if wait := s.bucket.reserve(now); now.Add(wait).After(at) {
+				at = now.Add(wait)
+			}
+			s.queue = append(s.queue, send{at: at, dst: dst})
+		}
+		s.round++
+	}
+}
+
+// publicHost has the public address on its interface, behind a stateful
+// firewall that filters by address and port.
+func publicHost(ip string) *simSide {
+	return &simSide{listen: 51820, lan: ip,
+		v4: newSimNAT(ip, false, filterAddressPort, true, randomPorts(8, 1024, 65535))}
 }
 
 func homeRouter(ip string) *simSide {
@@ -539,15 +612,33 @@ func TestPunchStrategyAgainstSimulatedNATs(t *testing.T) {
 		legacy     string // path the previous target list found
 	}{
 		{
-			name:       "home router vs CGNAT symmetric sequential",
-			a:          func() *simSide { return homeRouter("198.51.100.7") },
+			name:       "public host vs CGNAT symmetric sequential",
+			a:          func() *simSide { return publicHost("198.51.100.7") },
 			b:          func() *simSide { return carrierNAT("112.96.1.1", true, sequentialPorts(30000, 1)) },
 			background: 40,
 			want:       "ipv4", legacy: "",
 		},
 		{
-			name:       "home router vs CGNAT symmetric random in a 128-port block, retry",
+			name:       "home router vs CGNAT symmetric sequential, near the observed port",
 			a:          func() *simSide { return homeRouter("198.51.100.7") },
+			b:          func() *simSide { return carrierNAT("112.96.1.1", true, sequentialPorts(30000, 1)) },
+			background: 10,
+			want:       "ipv4", legacy: "",
+		},
+		{
+			// A port-preserving side sprays at most p2pSprayPreservingPorts:
+			// one reflector cannot show that its NAT maps independently of
+			// the destination, and if it does not, each sprayed port costs
+			// a carrier mapping. 40 allocations away is out of its reach.
+			name:       "home router vs CGNAT symmetric sequential, far from the observed port (relay)",
+			a:          func() *simSide { return homeRouter("198.51.100.7") },
+			b:          func() *simSide { return carrierNAT("112.96.1.1", true, sequentialPorts(30000, 1)) },
+			background: 40,
+			want:       "", legacy: "",
+		},
+		{
+			name:       "public host vs CGNAT symmetric random in a 128-port block, retry",
+			a:          func() *simSide { return publicHost("198.51.100.7") },
 			b:          func() *simSide { return carrierNAT("112.96.1.1", true, randomPorts(3, 30080, 30208)) },
 			background: 20, attempt: 1,
 			want: "ipv4", legacy: "",
@@ -625,13 +716,47 @@ func TestPunchStrategyAgainstSimulatedNATs(t *testing.T) {
 				if len(p.spray) > p2pSprayPorts || p.sweeps > p2pSpraySweeps {
 					t.Fatalf("spray %d ports x %d sweeps exceeds bounds", len(p.spray), p.sweeps)
 				}
+				if p.self == natClassPreserving && len(p.spray) > p2pSprayPreservingPorts {
+					t.Fatalf("port-preserving side sprays %d ports", len(p.spray))
+				}
 			}
+			rounds := len(punchSchedule(p2pHardSideDelay)) + int(p2pPunchTimeout/p2pLateRoundInterval)
 			for _, s := range []*simSide{a, b} {
-				if limit := 200*(1+p2pMaxPredictedTargets+2) + p2pSpraySweeps*p2pSprayPorts; s.sent > limit {
+				if limit := rounds*(1+p2pMaxPredictedTargets+2) + p2pSpraySweeps*p2pSprayPorts; s.sent > limit {
 					t.Fatalf("side sent %d punches, more than %d", s.sent, limit)
 				}
 			}
 		})
+	}
+}
+
+// The CGNAT lab's ordering finding: against a home router that poisons a
+// flow once it dropped an unsolicited packet from it, the hard side's first
+// packet must arrive after the easy side's spray opened the filter. The
+// previous order (hard side at once, easy side's spray later) fails.
+func TestEasySideSpeaksFirstAgainstPoisoningRouter(t *testing.T) {
+	run := func(hardFirst bool) string {
+		easy := homeRouter("198.51.100.7")
+		easy.v4.poison = true
+		hard := carrierNAT("112.96.1.1", true, sequentialPorts(30000, 1))
+		easy.connect(0)
+		hard.connect(5)
+		planEasy := planPunch(hard.sessionAbout(), easy.selfNAT(), 0)
+		planHard := planPunch(easy.sessionAbout(), hard.selfNAT(), 0)
+		if planHard.reflexiveDelay != p2pHardSideDelay || planEasy.reflexiveDelay != 0 || len(planEasy.spray) == 0 {
+			t.Fatalf("roles: hard delay=%s easy delay=%s spray=%d", planHard.reflexiveDelay, planEasy.reflexiveDelay, len(planEasy.spray))
+		}
+		if hardFirst {
+			planHard.reflexiveDelay = 0
+			return simulatePunch(hard, easy, planHard, planEasy)
+		}
+		return simulatePunch(easy, hard, planEasy, planHard)
+	}
+	if got := run(false); got != "ipv4" {
+		t.Fatalf("easy side first: path %q, want ipv4", got)
+	}
+	if got := run(true); got != "" {
+		t.Fatalf("hard side first: path %q, want none (the router poisons the flow)", got)
 	}
 }
 
@@ -652,7 +777,13 @@ func TestPredictedPortPacingCutsFailedAttemptIO(t *testing.T) {
 		return a.sent + b.sent
 	}
 	previous, paced := run(true), run(false)
-	if paced >= previous/3 {
+	// One punch timeout is 20 rounds (punchSchedule: 11 in the first 2 s,
+	// then one a second until 12 s). Repeating the 12 predicted ports in
+	// every round after the first-round limit sends them in 15 rounds;
+	// pacing sends them in 6 (every p2pPredictionInterval), so a failed
+	// attempt costs less than half. The older 18 s schedule had ~70 rounds,
+	// where the saving was over two thirds.
+	if paced*2 >= previous {
 		t.Fatalf("predicted-port pacing sent %d packets; previous behaviour sent %d", paced, previous)
 	}
 	t.Logf("failed attempt: %d packets paced vs %d before (%.1f%% fewer)", paced, previous,
@@ -674,12 +805,15 @@ func TestDoubleSequentialNATWithUnrelatedMappingsNeedsRelay(t *testing.T) {
 func TestPlanPunchRoles(t *testing.T) {
 	cgnat := carrierNAT("112.96.1.1", true, sequentialPorts(30000, 1))
 	home := homeRouter("198.51.100.7")
+	server := publicHost("203.0.113.80")
 	cgnat.connect(0)
 	home.connect(0)
+	server.connect(0)
 
 	// The strict side aims only at the easy side's endpoints, observed
 	// first, and predicts nothing (each extra destination would cost it a
-	// fresh carrier port).
+	// fresh carrier port). It speaks second: its first send to the easy
+	// side's public endpoint waits until the easy side has sent.
 	strict := planPunch(home.sessionAbout(), cgnat.selfNAT(), 0)
 	if strict.self != natClassRewriting || strict.peer != natClassPreserving || len(strict.spray) != 0 {
 		t.Fatalf("strict plan: %s/%s spray=%d", strict.self, strict.peer, len(strict.spray))
@@ -687,21 +821,54 @@ func TestPlanPunchRoles(t *testing.T) {
 	if len(strict.targets) != 2 || strict.targets[0].String() != home.observed.String() {
 		t.Fatalf("strict targets = %v", strict.targets)
 	}
-
-	// The easy side sprays the strict side's port neighbourhood.
-	easy := planPunch(cgnat.sessionAbout(), home.selfNAT(), 0)
-	if len(easy.spray) != p2pSprayFirstPorts || easy.sweeps != p2pSpraySweeps {
-		t.Fatalf("easy plan spray=%d sweeps=%d", len(easy.spray), easy.sweeps)
+	if strict.reflexiveDelay != p2pHardSideDelay {
+		t.Fatalf("strict side sends at %s, want %s", strict.reflexiveDelay, p2pHardSideDelay)
 	}
-	if retry := planPunch(cgnat.sessionAbout(), home.selfNAT(), 1); len(retry.spray) != p2pSprayPorts {
+	// Towards a public (or port-mapped) peer the strict side does not wait:
+	// that endpoint accepts anyone.
+	if toServer := planPunch(server.sessionAbout(), cgnat.selfNAT(), 0); toServer.peer != natClassPublic || toServer.reflexiveDelay != 0 {
+		t.Fatalf("strict towards public peer: %s delay=%s", toServer.peer, toServer.reflexiveDelay)
+	}
+
+	// The easy side starts at once and sprays the strict side's port
+	// neighbourhood, at most p2pSprayPreservingPorts from a port-preserving
+	// NAT and up to p2pSprayPorts from a public address.
+	easy := planPunch(cgnat.sessionAbout(), home.selfNAT(), 0)
+	if easy.reflexiveDelay != 0 || len(easy.spray) != p2pSprayPreservingPorts || easy.sweeps != p2pSpraySweeps {
+		t.Fatalf("easy plan delay=%s spray=%d sweeps=%d", easy.reflexiveDelay, len(easy.spray), easy.sweeps)
+	}
+	if retry := planPunch(cgnat.sessionAbout(), home.selfNAT(), 1); len(retry.spray) != p2pSprayPreservingPorts {
 		t.Fatalf("retry spray = %d", len(retry.spray))
 	}
+	public := planPunch(cgnat.sessionAbout(), server.selfNAT(), 0)
+	if public.self != natClassPublic || len(public.spray) != p2pSprayFirstPorts {
+		t.Fatalf("public plan: %s spray=%d", public.self, len(public.spray))
+	}
+	if retry := planPunch(cgnat.sessionAbout(), server.selfNAT(), 1); len(retry.spray) != p2pSprayPorts {
+		t.Fatalf("public retry spray = %d", len(retry.spray))
+	}
 	// Spraying stops after p2pSprayMaxAttempts failures.
-	if late := planPunch(cgnat.sessionAbout(), home.selfNAT(), p2pSprayMaxAttempts); len(late.spray) != 0 {
+	if late := planPunch(cgnat.sessionAbout(), server.selfNAT(), p2pSprayMaxAttempts); len(late.spray) != 0 || p2pSprayMaxAttempts != 2 {
 		t.Fatalf("spray after %d attempts", p2pSprayMaxAttempts)
 	}
 	// Unknown own NAT (no RegisterAck yet): no spray.
 	if unknown := planPunch(cgnat.sessionAbout(), natClassUnknown, 0); len(unknown.spray) != 0 {
 		t.Fatal("spray without knowing this side's NAT")
+	}
+	// A mapped side never sprays.
+	if mapped := planPunch(cgnat.sessionAbout(), natClassMapped, 0); len(mapped.spray) != 0 {
+		t.Fatal("port-mapped side sprays")
+	}
+	// Easy↔easy and hard↔hard: both start at once.
+	other := homeRouter("203.0.113.50")
+	other.lan = "192.168.0.5"
+	other.connect(0)
+	if p := planPunch(other.sessionAbout(), home.selfNAT(), 0); p.reflexiveDelay != 0 {
+		t.Fatalf("easy↔easy delayed by %s", p.reflexiveDelay)
+	}
+	cgnat2 := carrierNAT("117.136.2.2", true, sequentialPorts(40000, 1))
+	cgnat2.connect(0)
+	if p := planPunch(cgnat2.sessionAbout(), cgnat.selfNAT(), 0); p.reflexiveDelay != 0 {
+		t.Fatalf("hard↔hard delayed by %s", p.reflexiveDelay)
 	}
 }

@@ -114,6 +114,13 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
+			// An ICMP error (a punch towards a closed port, a peer that
+			// left) reported on the shared socket says nothing about the
+			// socket itself; giving up here would stop all receive, the hub
+			// link included, until restart.
+			if isIgnorableReceiveError(err) {
+				continue
+			}
 			device.log.Verbosef("Failed to receive %s packet: %v", recvName, err)
 			if neterr, ok := err.(net.Error); ok && !neterr.Temporary() {
 				return
@@ -205,7 +212,7 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 					continue
 				}
 
-			case MessagePunchType: // Also MessageP2PType (same wire value: 6)
+			case MessageP2PType:
 				// P2P data starts at packet[4:] (after 4-byte LE uint32 type header)
 				p2pData := packet[4:]
 
@@ -219,13 +226,11 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 
 					bufsArrs[i] = device.GetMessageBuffer()
 					bufs[i] = bufsArrs[i][:]
-					continue
 				}
-
-				// Legacy punch message (56 bytes) — old format
-				if len(packet) != MessagePunchSize {
-					continue
-				}
+				// Anything else of this type is dropped here. The legacy
+				// 56-byte punch carried no MAC (only a receiver index) and
+				// no client sends it; it never reaches the handshake queue.
+				continue
 
 			default:
 				device.log.Verbosef("Received message with unknown type: %d (len: %d)", msgType, len(packet))
@@ -446,31 +451,6 @@ func (device *Device) RoutineHandshake(id int) {
 			peer.timersHandshakeComplete()
 			peer.SendKeepalive()
 
-		case MessagePunchType:
-			// unmarshal
-			var msg MessagePunch
-			err := msg.unmarshal(elem.packet)
-			if err != nil {
-				device.log.Errorf("Failed to decode punch message")
-				goto skip
-			}
-
-			// Lookup entry
-			entry := device.indexTable.Lookup(msg.Receiver)
-			if entry.peer == nil {
-				device.log.Verbosef("Received punch message for unknown receiver index %d from %s", msg.Receiver, elem.endpoint.DstToString())
-				goto skip
-			}
-			peer := entry.peer
-
-			// Update endpoint (This is the hole punching magic!)
-			device.log.Verbosef("%v - Received punch message from %s", peer, elem.endpoint.DstToString())
-			peer.SetEndpointFromPacket(elem.endpoint)
-
-			// Notify handler
-			if device.punchHandler != nil {
-				device.punchHandler(peer, elem.packet)
-			}
 		}
 	skip:
 		device.PutMessageBuffer(elem.buffer)

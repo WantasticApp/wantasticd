@@ -169,7 +169,9 @@ func (b *hostBackend) collectDesktop(ctx context.Context, snap *desktopSnapshot)
 		appendDesktopInterfaceFields(msg, ifaces, snap)
 		return nil
 	})
-	if hostKindSupportsDNSControl(b.kind) {
+	// Inside the app extension the macOS app applies the tunnel DNS through
+	// its network settings; the system resolvers are not this backend's.
+	if hostKindSupportsDNSControl(b.kind) && !b.embedded {
 		_ = runCollector("dns.control", func() error {
 			b.reapplyPersistedDNS(ctx)
 			appendDNSControlFields(msg, cachedDNSControl(ctx))

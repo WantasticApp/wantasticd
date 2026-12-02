@@ -179,4 +179,27 @@ fiberagent-tiny: bin/tinygo-lib/libatomic64.a
 	mipsel-linux-gnu-strip bin/fiberagent-tiny 2>/dev/null || mipsel-unknown-linux-gnu-strip bin/fiberagent-tiny 2>/dev/null || strip bin/fiberagent-tiny 2>/dev/null || true
 	$(COMPRESS) bin/fiberagent-tiny
 
-.PHONY: all build build-all build-iwinfo build-all-iwinfo clean run test genproto adb-test-build adb-test-run adb-live adb-wantasticd-build adb-wantasticd-update adb-wantasticd fiberagent-onu fiberagent-olt fiberagent-olt-helper fiberagent-tiny
+# Go core of the macOS packet tunnel extension (apple/CONTRACT.md A.1): one
+# universal C archive (arm64 + amd64) and its header in apple/core/. Needs
+# the Command Line Tools (clang, lipo); no Xcode.
+APPLE_CORE_DIR=apple/core
+APPLE_MACOS_MIN=14.0
+APPLE_CORE_LDFLAGS="-X wantastic-agent/pkg/version.Version=$(VERSION) -X wantastic-agent/pkg/version.Commit=$(COMMIT) -X wantastic-agent/pkg/version.BuildDate=$(DATE)"
+
+apple-core:
+	@mkdir -p $(APPLE_CORE_DIR)
+	@for arch in arm64 amd64; do \
+		echo "Building $(APPLE_CORE_DIR)/libwantastic.a for darwin/$$arch"; \
+		CGO_ENABLED=1 GOOS=darwin GOARCH=$$arch MACOSX_DEPLOYMENT_TARGET=$(APPLE_MACOS_MIN) \
+			CGO_CFLAGS="-O2 -mmacosx-version-min=$(APPLE_MACOS_MIN)" \
+			CGO_LDFLAGS="-mmacosx-version-min=$(APPLE_MACOS_MIN)" \
+			$(GOCMD) build -buildmode=c-archive -trimpath -ldflags=$(APPLE_CORE_LDFLAGS) \
+			-o $(APPLE_CORE_DIR)/libwantastic-$$arch.a ./internal/applecore || exit 1; \
+	done
+	lipo -create -output $(APPLE_CORE_DIR)/libwantastic.a \
+		$(APPLE_CORE_DIR)/libwantastic-arm64.a $(APPLE_CORE_DIR)/libwantastic-amd64.a
+	mv $(APPLE_CORE_DIR)/libwantastic-arm64.h $(APPLE_CORE_DIR)/libwantastic.h
+	rm -f $(APPLE_CORE_DIR)/libwantastic-arm64.a $(APPLE_CORE_DIR)/libwantastic-amd64.a $(APPLE_CORE_DIR)/libwantastic-amd64.h
+	lipo -info $(APPLE_CORE_DIR)/libwantastic.a
+
+.PHONY: all build build-all build-iwinfo build-all-iwinfo clean run test genproto adb-test-build adb-test-run adb-live adb-wantasticd-build adb-wantasticd-update adb-wantasticd fiberagent-onu fiberagent-olt fiberagent-olt-helper fiberagent-tiny apple-core

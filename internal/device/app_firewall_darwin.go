@@ -22,6 +22,9 @@ var allowAppFirewallOnce sync.Once
 // first hole-punch packets) is dropped, so direct paths could never open.
 // Best effort: failures are logged and never stop the tunnel.
 func allowInboundThroughAppFirewall() {
+	if Embedded() {
+		return // an app extension cannot run the firewall tool
+	}
 	allowAppFirewallOnce.Do(func() {
 		out, err := exec.Command(socketFilterFW, "--getglobalstate").CombinedOutput()
 		if err != nil || !appFirewallEnabled(string(out)) {

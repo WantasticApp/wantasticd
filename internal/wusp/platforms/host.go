@@ -83,6 +83,9 @@ type hostBackend struct {
 	// with an injected command runner.
 	desktop     desktopProbe
 	desktopLast atomic.Pointer[desktopSnapshot]
+	// embedded: inside the app extension, where no command may run
+	// (Options.Embedded).
+	embedded bool
 }
 
 type timeState struct {
@@ -151,6 +154,16 @@ func newHostBackend(kind Kind, opts Options) *hostBackend {
 		commandRunner:         opts.CommandRunner,
 		cellular:              newCellularMonitor(),
 		now:                   opts.Now,
+	}
+	if backend.commandRunner == nil && opts.Embedded {
+		backend.embedded = true
+		backend.commandRunner = refuseCommand
+		if desktopKind(kind) {
+			backend.desktop = newEmbeddedDesktopProbe()
+		}
+		if strings.TrimSpace(opts.StatePath) == "" && kind == KindMacOS {
+			backend.statePath = defaultWantasticStatePath("usp-macos.json")
+		}
 	}
 	if backend.commandRunner == nil {
 		backend.commandRunner = defaultCommandRunner

@@ -68,6 +68,9 @@ type P2PClient struct {
 	extraCandidates atomic.Pointer[[]net.UDPAddr]
 	reregister      atomic.Bool
 	lastRegister    atomic.Int64
+	// localCandidates gathers the interface candidates; nil means
+	// collectLocalCandidates (tests replace it).
+	localCandidates func(port int) []net.UDPAddr
 	// spraying admits one port spray at a time (see punchSpray).
 	spraying atomic.Bool
 
@@ -78,6 +81,11 @@ type P2PClient struct {
 	observedAddr  net.UDPAddr
 	// registered are the candidates last announced to the coordinator.
 	registered []net.UDPAddr
+	// registeredLocal is registered without the extra candidates;
+	// netChangeCandidates is what it was at Start or at the last
+	// NetworkChanged, which compares the two.
+	registeredLocal     []net.UDPAddr
+	netChangeCandidates []net.UDPAddr
 
 	peers    map[uint32]*DiscoveredPeer
 	mu       sync.RWMutex
@@ -276,6 +284,9 @@ func (c *P2PClient) Start() {
 		}
 		c.startWorker(c.maintenanceLoop)
 		c.register()
+		c.mu.Lock()
+		c.netChangeCandidates = append([]net.UDPAddr{}, c.registeredLocal...)
+		c.mu.Unlock()
 	})
 }
 
@@ -623,7 +634,12 @@ func (c *P2PClient) register() {
 	port := int(c.device.net.port)
 	c.device.net.RUnlock()
 
-	candidates := c.collectLocalCandidates(port)
+	collect := c.localCandidates
+	if collect == nil {
+		collect = c.collectLocalCandidates
+	}
+	candidates := collect(port)
+	local := append([]net.UDPAddr(nil), candidates...)
 	if extra := c.extraCandidates.Load(); extra != nil {
 		for _, candidate := range *extra {
 			appendPunchCandidate(&candidates, candidate, nil)
@@ -638,6 +654,7 @@ func (c *P2PClient) register() {
 	c.mu.Lock()
 	c.localAddr = localAddr
 	c.registered = append([]net.UDPAddr(nil), candidates...)
+	c.registeredLocal = local
 	c.mu.Unlock()
 
 	msg := &P2PMessage{

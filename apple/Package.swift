@@ -29,3 +29,32 @@ let package = Package(
         .testTarget(name: "WantasticTrayTests", dependencies: ["WantasticTray"]),
     ]
 )
+
+// The integration test runs the real Go core (core/libwantastic.a, from
+// `make apple-core`) through GoCoreEngine. It is part of the package only
+// with WANTASTIC_CORE_TESTS=1 in the environment, so the other test targets
+// build and link without the archive:
+//
+//   make apple-core
+//   WANTASTIC_CORE_TESTS=1 swift test --filter WantasticIntegrationTests
+//
+// An environment switch rather than a check for the file: SwiftPM caches
+// the evaluated manifest (keyed on its text and environment, not on other
+// files), so a file check would keep its first answer.
+let coreDirectory = Context.packageDirectory + "/core"
+if Context.environment["WANTASTIC_CORE_TESTS"] == "1" {
+    package.targets.append(
+        .testTarget(
+            name: "WantasticIntegrationTests",
+            dependencies: ["WantasticTunnel", "WantasticControl"],
+            linkerSettings: [
+                .unsafeFlags(["-L" + coreDirectory, "-lwantastic"]),
+                // What the Go runtime and its net/crypto packages need.
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedLibrary("resolv"),
+            ]
+        )
+    )
+}

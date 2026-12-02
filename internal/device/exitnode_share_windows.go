@@ -6,7 +6,6 @@ package device
 import (
 	"fmt"
 	"log"
-	"net/netip"
 )
 
 // Windows has no NAT the agent can drive, so local access works like the
@@ -40,18 +39,6 @@ func (d *Device) disableLocalAccessOS(tunName string, routes, sources []string) 
 		old.close()
 	}
 	return nil
-}
-
-func parsePrefixes(list []string) ([]netip.Prefix, error) {
-	out := make([]netip.Prefix, 0, len(list))
-	for _, s := range list {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return nil, fmt.Errorf("local access route %q: %w", s, err)
-		}
-		out = append(out, p.Masked())
-	}
-	return out, nil
 }
 
 func enableLocalAccessSharingOS(tunName string, routes, sources []string) error {

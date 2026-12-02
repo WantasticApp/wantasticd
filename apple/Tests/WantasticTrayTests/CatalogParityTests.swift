@@ -1,0 +1,79 @@
+import Foundation
+import Testing
+@testable import WantasticTray
+
+// The rest of pkg/runner/i18n_test.go (TestFormattedRenders,
+// TestNormalizeLang) and a check that the port keeps the Go tray's wording:
+// every key of pkg/runner/i18n.go is here with the same text in all five
+// languages.
+
+@Test func exactlyTheGoTraysLanguages() {
+    #expect(supportedLanguages == ["en", "fr", "ar", "es", "de"])
+    #expect(defaultLanguage == "en")
+}
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func formattedRenders(_ lang: String) {
+    let peers = translate(lang, "peers", [Int64(3), Int64(2)])
+    #expect(peers.contains("3") && peers.contains("2"), "peers[\(lang)] = \(peers)")
+    #expect(translate(lang, "exit.use.ok", ["10.0.0.5"]).contains("10.0.0.5"))
+    #expect(!translate(lang, "ping.summary", [Int64(2), Int64(3), 12.0]).contains("%!"))
+    #expect(translate(lang, "version", ["1.2.3"]).contains("1.2.3"))
+}
+
+@Test func normalizeLanguageTable() {
+    let cases: [(String, String?)] = [
+        ("en", "en"), ("en-US", "en"), ("fr_FR.UTF-8", "fr"), ("es-ES", "es"), ("de", "de"),
+        ("ar-EG", "ar"), ("AR", "ar"),
+        ("pt-BR", nil), ("C", nil), ("POSIX", nil), ("", nil), ("zh_CN.GB18030", nil),
+    ]
+    for (input, want) in cases {
+        #expect(normalizeLanguage(input) == want, "normalizeLanguage(\(input))")
+    }
+    // An unsupported override falls through to the preferred languages.
+    #expect(resolveLanguage(env: "pt", preferred: ["de-AT"]) == "de")
+}
+
+/// The Go tray's catalog, read from pkg/runner/i18n.go in this repository:
+/// `"xx": {` opens a language, `"key": "text",` lines fill it.
+private func goCatalog() throws -> [String: [String: String]] {
+    let path = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // WantasticTrayTests
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // apple
+        .deletingLastPathComponent() // repository root
+        .appendingPathComponent("pkg/runner/i18n.go")
+    let source = try String(contentsOf: path, encoding: .utf8)
+    let lang = try Regex(#"^\t"([a-z]{2})": \{$"#)
+    let entry = try Regex(#"^\t\t"([^"]+)":\s+"((?:[^"\\]|\\.)*)",$"#)
+    var out: [String: [String: String]] = [:]
+    var current: String?
+    for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+        if let m = line.wholeMatch(of: lang) {
+            current = String(m.output[1].substring ?? "")
+            out[current!] = [:]
+        } else if let cur = current, let m = line.wholeMatch(of: entry) {
+            let key = String(m.output[1].substring ?? "")
+            // A Go interpreted string literal with these escapes is a JSON string.
+            let literal = "\"" + String(m.output[2].substring ?? "") + "\""
+            out[cur]?[key] = try JSONDecoder().decode(String.self, from: Data(literal.utf8))
+        }
+    }
+    return out
+}
+
+@Test func sameWordingAsTheGoTray() throws {
+    let go = try goCatalog()
+    #expect(Set(go.keys) == supportedLanguages)
+    // Guards the parser: the Go catalog has well over a hundred keys.
+    #expect((go["en"]?.count ?? 0) > 100)
+    for (lang, goStrings) in go {
+        let swift = try #require(trayCatalog[lang], "language \(lang)")
+        for (key, text) in goStrings {
+            #expect(swift[key] == text, "\(lang) \(key)")
+        }
+        // Keys only the port has: the extension-specific rows.
+        #expect(Set(swift.keys).subtracting(goStrings.keys) == ["details.allow.vpn", "exit.connect.first"],
+                "language \(lang)")
+    }
+}

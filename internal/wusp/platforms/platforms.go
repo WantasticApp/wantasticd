@@ -65,6 +65,10 @@ type Options struct {
 	UbusClient     *ubus.Client
 	CommandRunner  CommandRunner
 	Now            func() time.Time
+	// Embedded is set when the engine runs inside the macOS app extension:
+	// the backend runs no commands and keeps its state in the App Group
+	// (WANTASTIC_STATE_DIR); see embedded.go.
+	Embedded bool
 }
 
 // DetectKind resolves the most likely platform/backend family.

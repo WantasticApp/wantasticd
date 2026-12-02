@@ -60,6 +60,10 @@ type windowsProbe struct {
 
 func newDesktopProbe(run CommandRunner) desktopProbe { return &windowsProbe{run: run} }
 
+// newEmbeddedDesktopProbe only exists for the build: embedded backends run
+// on macOS.
+func newEmbeddedDesktopProbe() desktopProbe { return newDesktopProbe(refuseCommand) }
+
 func regString(path, name string) string {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE)
 	if err != nil {

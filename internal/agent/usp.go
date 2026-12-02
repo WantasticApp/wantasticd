@@ -24,6 +24,7 @@ import (
 
 	"wantastic-agent/internal/auth"
 	"wantastic-agent/internal/config"
+	"wantastic-agent/internal/device"
 	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
 	"wantastic-agent/internal/diaglog"
 	modemPkg "wantastic-agent/internal/modem"
@@ -292,6 +293,9 @@ func newUSPRuntime(cfg *config.Config, transport uspTransport, softwareVersion s
 			OLTAPIPassword: cfg.OLT.Password,
 		}
 	}
+	// Inside the macOS app extension the collectors may not start
+	// subprocesses.
+	backendOptions.Embedded = device.Embedded()
 	backend := platforms.NewBackend(backendOptions)
 	networkSpeed := newNetworkSpeedManager(auth.PersistentFilePath("network-speed.json"))
 	var telemetryBackend wusp.DataBackend = &networkTelemetryBackend{backend: backend, speed: networkSpeed}
@@ -971,6 +975,11 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 			// not the OLT. Refuse; the OLT is rebooted via WUSP.OLT.Reboot().
 			return nil, fmt.Errorf("%w: reboot the OLT with its own Reboot control, not Device.Reboot()", wusp.ErrUSPPathUnsupported)
 		}
+		if device.Embedded() {
+			// Inside the app extension no supervisor restarts an exited
+			// process: the Mac would stay disconnected.
+			return nil, fmt.Errorf("%w: the macOS app's tunnel cannot restart itself; reconnect it from the app", wusp.ErrUSPPathUnsupported)
+		}
 		// Schedule a reboot a few seconds out so the response can flow back
 		// to the controller before the device disappears. Real reboot needs
 		// root privileges; if `reboot`/`shutdown` is not on PATH or the
@@ -990,6 +999,12 @@ func (r *uspRuntime) handleOperate(ctx context.Context, cmdPath string, input *w
 	case "Device.FactoryReset()":
 		if r.isOLTProxy() {
 			return nil, fmt.Errorf("%w: use the OLT's own controls, not Device.FactoryReset()", wusp.ErrUSPPathUnsupported)
+		}
+		if device.Embedded() {
+			// The reset exits for a supervisor to restart, and the app
+			// extension has none; its configuration also lives in the App
+			// Group, not /etc/wantastic.
+			return nil, fmt.Errorf("%w: remove the account from the macOS app instead", wusp.ErrUSPPathUnsupported)
 		}
 		// Best-effort: clear the on-disk config and exit. The supervisor
 		// (systemd / wantasticd-watch / launchd) restarts the agent in a

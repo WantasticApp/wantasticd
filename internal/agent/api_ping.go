@@ -270,6 +270,10 @@ func (s *APIServer) handlePing(w http.ResponseWriter, r *http.Request) {
 	if s.agent != nil && s.agent.device != nil && s.agent.device.UsesNetstack() {
 		// Host ICMP has no route into a netstack tunnel.
 		probe = netstackProbe(s.agent.device.DialTunnel)
+	} else if s.agent != nil && s.agent.device != nil && device.Embedded() {
+		// Nor, inside the app extension, into the extension's own utun:
+		// the echoes go straight into WireGuard.
+		probe = netstackProbe(s.agent.device.DialTunnelPing)
 	}
 	res, err := probe(ctx, addrs, wifiprobe.Options{Count: count, Interval: interval, Timeout: timeout})
 	if err != nil {

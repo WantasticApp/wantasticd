@@ -1,1 +1,0 @@
-// WantasticTunnel — see CONTRACT.md

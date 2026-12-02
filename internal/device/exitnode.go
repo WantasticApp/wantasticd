@@ -152,7 +152,7 @@ func exitStatePath(cfgPath string) string {
 func (d *Device) startExitEngine() {
 	e := &exitEngine{
 		d:         d,
-		host:      exitnode.SystemHost(runtime.GOOS),
+		host:      d.exitHost(),
 		statePath: exitStatePath(d.config.FilePath()),
 		phase:     exitnode.PhaseOff,
 		offered:   map[wgdevice.NoisePublicKey]bool{},

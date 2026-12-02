@@ -174,16 +174,12 @@ func (d *Device) Start() error {
 	d.wg.Store(wd)
 
 	if err := d.applyConfig(); err != nil {
-		d.mu.Lock()
-		d.running = false
-		d.mu.Unlock()
+		d.abortStart()
 		return err
 	}
 
 	if err := wd.Up(); err != nil {
-		d.mu.Lock()
-		d.running = false
-		d.mu.Unlock()
+		d.abortStart()
 		return fmt.Errorf("device up: %w", err)
 	}
 
@@ -203,10 +199,12 @@ func (d *Device) Start() error {
 	} else {
 		serverKeyHex, err := base64ToHex(d.config.Server.PublicKey)
 		if err != nil {
+			d.abortStart()
 			return fmt.Errorf("decode P2P coordinator key: %w", err)
 		}
 		var serverKey wgdevice.NoisePublicKey
 		if err := serverKey.FromHex(serverKeyHex); err != nil {
+			d.abortStart()
 			return fmt.Errorf("parse P2P coordinator key: %w", err)
 		}
 		wd.StartP2P(serverKey)
@@ -279,8 +277,9 @@ func (d *Device) installHostRouting() {
 	// Each backend scopes the rule to the current tunnel interface and removes
 	// it during Stop; failures remain non-fatal so firewall policy never prevents
 	// the tunnel from starting or changes unrelated host firewall rules.
+	// Embedded in an app extension there is no host firewall to open.
 	tenantRules := tenantFirewallRules(d.tunName, d.config.Interface.Addresses, d.config.Server.AllowedIPs)
-	if len(tenantRules) > 0 {
+	if len(tenantRules) > 0 && !Embedded() {
 		err := ctl.TenantFirewallSet(tenantRules)
 		d.mu.Lock()
 		d.tenantFirewallRules = tenantRules
@@ -360,6 +359,20 @@ func (d *Device) Stop() error {
 }
 
 func (d *Device) Close() error { return d.Stop() }
+
+// abortStart undoes a Start that failed after the tunnel device was created.
+// Stop closes the WireGuard device, whose TUN reader would otherwise keep
+// draining the interface (in embedded mode, a duplicate of the extension's
+// utun that the next start opens again), and removes any routes the start
+// installed; the failed device is then forgotten.
+func (d *Device) abortStart() {
+	_ = d.Stop()
+	d.mu.Lock()
+	d.device = nil
+	d.tunDev = nil
+	d.mu.Unlock()
+	d.wg.Store(nil)
+}
 
 // startPortMapping asks the local router to forward the WireGuard port and
 // advertises the public address as a direct-connection candidate, so peers
@@ -751,8 +764,13 @@ func (d *Device) createTunnelDevice(addrs []netip.Addr) (tun.Device, error) {
 	if linkMTU, outerIPv6 := hubLinkMTU(d.config.Server.Endpoint, d.config.Server.Port); linkMTU > 0 {
 		if mtu := effectiveTunnelMTU(d.config.Interface.MTU, linkMTU, outerIPv6); mtu != d.config.Interface.MTU {
 			log.Printf("Tunnel MTU %d -> %d to fit the %d-byte link to the hub", d.config.Interface.MTU, mtu, linkMTU)
+			d.mu.Lock() // NetworkSettings reads it from another goroutine
 			d.config.Interface.MTU = mtu
+			d.mu.Unlock()
 		}
+	}
+	if h := embedded.Load(); h != nil {
+		return d.startEmbeddedTUN(h)
 	}
 	if d.config.Interface.TUNMode {
 		return d.startTUNMode(addrs)
@@ -769,7 +787,9 @@ func (d *Device) startNetstackMode(addrs []netip.Addr) (tun.Device, error) {
 	mtu := d.config.Interface.MTU
 	if mtu <= 0 {
 		mtu = 1420
+		d.mu.Lock()
 		d.config.Interface.MTU = mtu
+		d.mu.Unlock()
 	}
 	dns := parseDNSAddrs(d.config.Interface.DNS)
 	tdev, ns, err := createNetstackTUN(addrs, dns, mtu)

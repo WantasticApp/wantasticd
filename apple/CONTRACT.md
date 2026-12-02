@@ -134,6 +134,7 @@ Ops mirror `internal/agent/api.go` one to one:
 | `localaccess` | `enabled` bool | |
 | `ping` | `ip` (optional), `count` | `PingResult` list |
 | `accounts`, `accounts.add`, `accounts.use`, `accounts.remove`, `accounts.rename` | as the HTTP handlers | |
+| `network.changed` | | (no daemon endpoint: sent by the extension's NWPathMonitor; the core reopens its sockets and re-punches when local candidates changed) |
 
 Reuse the existing handler logic; do not fork it.
 
@@ -185,3 +186,34 @@ Reuse the existing handler logic; do not fork it.
 - Do not commit, push or tag. The lead integrates and commits.
 - Report: what you built, file list, the exact gate commands and their
   output, anything you could not do and why.
+
+## P2P / NAT traversal inside the extension (added 2026-12-02)
+
+A design for near-always-direct P2P is being written at
+`ISPApp-TunnelHub/docs/p2p-traversal-design-2026-12.md` (traversal ladder:
+IPv6/LAN → PCP/NAT-PMP/UPnP → hole punching → low-TTL priming → port
+prediction / block learning → bounded birthday punching → TCP simultaneous
+open / QUIC → peer relays → hub relay / TLS fallback). The Go core keeps all
+traversal logic; the extension must not prevent any of it:
+
+- Do not wrap, proxy or re-implement the core's UDP sockets in Swift. The Go
+  core opens its own sockets inside the extension (sandbox `network.client`
+  and `network.server` cover this). No raw sockets: priming uses
+  `setsockopt(IP_TTL / IPV6_UNICAST_HOPS)` on normal UDP sockets, which the
+  sandbox allows.
+- The core needs to bind many UDP sockets for bounded birthday punching;
+  don't cap file descriptors below the default, and close nothing it opened.
+- Gateway port mapping (PCP / NAT-PMP to the default gateway, UPnP SSDP
+  multicast on the LAN) must reach the local network: never add the LAN or
+  the gateway to `included_routes`, and keep `excluded_routes` for the hub
+  and LB endpoints (A.5). If a future op asks for multicast, it needs the
+  `com.apple.developer.networking.multicast` entitlement — note it, don't
+  request it yet.
+- Path changes (Wi-Fi ↔ Ethernet ↔ cellular): the extension forwards
+  `NWPathMonitor` changes to the core as a request op `network.changed`
+  (reserved now; the core may ignore it until the P2P plan lands) so the core
+  re-gathers candidates and re-punches immediately instead of waiting for a
+  timer.
+- `wt_request` status JSON keeps the per-peer path (direct / relay / tcp
+  fallback) and NAT class fields the core reports, so the tray and console can
+  show them.

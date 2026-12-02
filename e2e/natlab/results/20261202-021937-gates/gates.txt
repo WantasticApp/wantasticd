@@ -1,0 +1,5 @@
+P1               PASS  plan=rung4 direct=6/6 max_punch_pkts_per_side=2
+P2               PASS  plan=birthday direct=6/6 max_punch_pkts_per_side=96
+P3               PASS  plan=relay direct=0/6 max_punch_pkts_per_side=21
+POISON-fullttl   PASS  plan=birthday direct=0/6 max_punch_pkts_per_side=148
+POISON-lowttl    PASS  plan=birthday direct=5/6 max_punch_pkts_per_side=148

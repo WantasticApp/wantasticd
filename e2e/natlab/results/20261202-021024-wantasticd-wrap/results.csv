@@ -1,0 +1,11 @@
+label,profile_a,profile_b,trial,strategy_req,strategy,reason,class_a,filter_a,class_b,filter_b,win_a,win_b,p_est,k,n,m,direct,ttd_ms,punch_pkts_a,punch_pkts_b,wire_udp_a,wire_udp_b,distinct_dsts_a,distinct_dsts_b,ct_nat_a,ct_nat_b,fallback,relay_ok,note
+wantasticd-wrap,apdf,apdf,1,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,1,104,0,0,7,7,0,0,4,4,direct,1,
+wantasticd-wrap,apdf,apdf,2,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,1,103,0,0,7,7,0,0,4,4,direct,1,
+wantasticd-wrap,eif,apdf,1,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,1,108,0,0,7,7,0,0,4,4,direct,1,
+wantasticd-wrap,eif,apdf,2,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,1,54,0,0,7,7,0,0,4,4,direct,1,
+wantasticd-wrap,home+eif,apdf,1,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,1,54,0,0,7,7,0,0,4,4,direct,1,
+wantasticd-wrap,home+eif,apdf,2,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,1,56,0,0,7,7,0,0,4,4,direct,1,
+wantasticd-wrap,apdf,pba1024,1,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,0,-1,0,0,100,40,0,0,16,4,relay,1,
+wantasticd-wrap,apdf,pba1024,2,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,0,-1,0,0,100,40,0,0,16,4,relay,1,
+wantasticd-wrap,apdf,sym64k,1,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,0,-1,0,0,100,40,0,0,16,4,relay,1,
+wantasticd-wrap,apdf,sym64k,2,wrap-p2p-peer,wantasticd-p2p,,wrapped,,wrapped,,,,0,0,0,0,0,-1,0,0,112,40,0,0,16,4,relay,1,

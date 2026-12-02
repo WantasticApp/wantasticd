@@ -1,0 +1,7 @@
+label,profile_a,profile_b,trial,strategy_req,strategy,reason,class_a,filter_a,class_b,filter_b,win_a,win_b,p_est,k,n,m,direct,ttd_ms,punch_pkts_a,punch_pkts_b,wire_udp_a,wire_udp_b,distinct_dsts_a,distinct_dsts_b,ct_nat_a,ct_nat_b,fallback,relay_ok,note
+POISON-fullttl,home,pba1024:poison,1,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,867,0.902,63,32,0,0,-1,84,148,84,148,64,1,68,108,relay,1,
+POISON-fullttl,home,pba1024:poison,2,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,561,0.901,52,25,0,0,-1,73,120,73,120,53,1,57,90,relay,1,
+POISON-fullttl,home,pba1024:poison,3,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,1133,0.901,82,32,0,0,-1,103,148,103,148,83,1,87,127,relay,1,
+POISON-fullttl,home,pba1024:poison,4,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,1189,0.901,86,32,0,0,-1,107,148,107,148,87,1,91,131,relay,1,
+POISON-fullttl,home,pba1024:poison,5,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,1210,0.902,88,32,0,0,-1,109,148,109,148,89,1,93,133,relay,1,
+POISON-fullttl,home,pba1024:poison,6,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,952,0.902,69,32,0,0,-1,90,148,90,148,70,1,74,114,relay,1,

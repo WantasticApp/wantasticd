@@ -1,0 +1,4 @@
+label,profile_a,profile_b,trial,strategy_req,strategy,reason,class_a,filter_a,class_b,filter_b,win_a,win_b,p_est,k,n,m,direct,ttd_ms,punch_pkts_a,punch_pkts_b,wire_udp_a,wire_udp_b,distinct_dsts_a,distinct_dsts_b,ct_nat_a,ct_nat_b,fallback,relay_ok,note
+poison3e-robust-sameport1,apdf:poison,pba1024,1,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,1243,0.901,90,32,0,0,-1,111,148,111,148,90,1,130,42,relay,1,
+poison3e-robust-sameport1,apdf:poison,pba1024,2,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,881,0.902,64,32,0,0,-1,85,148,85,148,65,1,105,42,relay,1,
+poison3e-robust-sameport1,apdf:poison,pba1024,3,auto,birthday,easy apdf <-> edm-block,eim,apdf,edm-block,apdf,,1211,0.902,88,32,0,0,-1,109,148,109,148,89,1,129,42,relay,1,

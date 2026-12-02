@@ -1,0 +1,7 @@
+label,profile_a,profile_b,trial,strategy_req,strategy,reason,class_a,filter_a,class_b,filter_b,win_a,win_b,p_est,k,n,m,direct,ttd_ms,punch_pkts_a,punch_pkts_b,wire_udp_a,wire_udp_b,distinct_dsts_a,distinct_dsts_b,ct_nat_a,ct_nat_b,fallback,relay_ok,note
+P3,sym21k,home,1,auto,relay,easy apdf <-> edm-wide,edm-wide,apdf,eim,apdf,22947,,0,0,0,0,0,-1,21,21,21,21,1,1,10,5,relay,1,
+P3,sym21k,home,2,auto,relay,easy apdf <-> edm-wide,edm-wide,apdf,eim,apdf,21746,,0,0,0,0,0,-1,21,21,21,21,1,1,10,5,relay,1,
+P3,sym21k,home,3,auto,relay,easy apdf <-> edm-wide,edm-wide,apdf,eim,apdf,27322,,0,0,0,0,0,-1,21,21,21,21,1,1,10,5,relay,1,
+P3,sym21k,home,4,auto,relay,easy apdf <-> edm-wide,edm-wide,apdf,eim,apdf,21222,,0,0,0,0,0,-1,21,21,21,21,1,1,10,5,relay,1,
+P3,sym21k,home,5,auto,relay,easy apdf <-> edm-wide,edm-wide,apdf,eim,apdf,22796,,0,0,0,0,0,-1,21,21,21,21,1,1,10,5,relay,1,
+P3,sym21k,home,6,auto,relay,easy apdf <-> edm-wide,edm-wide,apdf,eim,apdf,24569,,0,0,0,0,0,-1,21,21,21,21,1,1,10,5,relay,1,

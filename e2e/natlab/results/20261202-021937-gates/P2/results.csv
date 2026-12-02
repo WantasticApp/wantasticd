@@ -1,0 +1,7 @@
+label,profile_a,profile_b,trial,strategy_req,strategy,reason,class_a,filter_a,class_b,filter_b,win_a,win_b,p_est,k,n,m,direct,ttd_ms,punch_pkts_a,punch_pkts_b,wire_udp_a,wire_udp_b,distinct_dsts_a,distinct_dsts_b,ct_nat_a,ct_nat_b,fallback,relay_ok,note
+P2,pba1024,home,1,auto,birthday,easy apdf <-> edm-block,edm-block,apdf,eim,apdf,972,,0.9,70,32,0,1,574,20,79,20,79,1,71,29,75,direct,1,
+P2,pba1024,home,2,auto,birthday,easy apdf <-> edm-block,edm-block,apdf,eim,apdf,1197,,0.902,87,32,0,1,757,17,96,17,96,1,88,26,92,direct,1,
+P2,pba1024,home,3,auto,birthday,easy apdf <-> edm-block,edm-block,apdf,eim,apdf,1047,,0.902,76,32,0,1,639,20,85,20,85,1,77,29,81,direct,1,
+P2,pba1024,home,4,auto,birthday,easy apdf <-> edm-block,edm-block,apdf,eim,apdf,939,,0.901,68,32,0,1,556,20,76,20,76,1,69,29,73,direct,1,
+P2,pba1024,home,5,auto,birthday,easy apdf <-> edm-block,edm-block,apdf,eim,apdf,763,,0.9,55,32,0,1,427,9,62,9,62,1,56,18,60,direct,1,
+P2,pba1024,home,6,auto,birthday,easy apdf <-> edm-block,edm-block,apdf,eim,apdf,1029,,0.903,75,32,0,1,629,14,85,14,85,1,76,23,80,direct,1,

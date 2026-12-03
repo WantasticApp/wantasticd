@@ -7,6 +7,7 @@ package device
 
 import (
 	"net"
+	"net/netip"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -103,6 +104,10 @@ type Device struct {
 	p2pClient           atomic.Pointer[P2PClient]
 	tunControlHandler   func(*Peer, []byte) // Handler for P2P TUN mode coordination (message type 7)
 	addPeerRouteHandler func(net.IP)        // Handler for dynamically adding P2P peer routes to TUN
+
+	// ownAddrs are the tunnel's own overlay addresses (SetOwnAddresses),
+	// which are never P2P candidates.
+	ownAddrs atomic.Pointer[[]netip.Addr]
 
 	// aclReceiverDeny is the phase-3 receiver-side ACL backstop: the hub-computed
 	// set of source overlay /32s this client must drop inbound from, even over a
@@ -441,6 +446,43 @@ func (device *Device) StartP2P(serverKeys ...NoisePublicKey) {
 	device.p2pClient.Store(client)
 	client.Start()
 	device.log.Verbosef("[P2P] Client subsystem started")
+}
+
+// SetOwnAddresses records the tunnel's own overlay addresses (the
+// configured interface addresses). The P2P client never announces them as
+// candidates. Call it before StartP2P, whose first Register goes out at once.
+func (device *Device) SetOwnAddresses(prefixes []netip.Prefix) {
+	addrs := make([]netip.Addr, 0, len(prefixes))
+	for _, p := range prefixes {
+		if p.IsValid() {
+			addrs = append(addrs, p.Addr().Unmap())
+		}
+	}
+	device.ownAddrs.Store(&addrs)
+}
+
+// RefreshIPv6Source asks the bind (unwrapping wrappers such as the hub's
+// TCP fallback) to re-pin its macOS IPv6 source address if the pinned one is
+// stale; announced is this device's IPv6 P2P candidates, or nil to re-pin
+// only a source that left its interface (conn.StdNetBind.RefreshIPv6Source).
+// It reports whether the pin changed; a bind without a pin does nothing.
+func (device *Device) RefreshIPv6Source(announced []netip.Addr) bool {
+	device.net.RLock()
+	bind := device.net.bind
+	device.net.RUnlock()
+	for bind != nil {
+		if r, ok := bind.(interface {
+			RefreshIPv6Source([]netip.Addr) bool
+		}); ok {
+			return r.RefreshIPv6Source(announced)
+		}
+		u, ok := bind.(interface{ Unwrap() conn.Bind })
+		if !ok {
+			return false
+		}
+		bind = u.Unwrap()
+	}
+	return false
 }
 
 // ListenPort returns the UDP port the device is bound to (0 before Up).

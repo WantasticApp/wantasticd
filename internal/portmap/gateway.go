@@ -8,23 +8,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"strings"
 
 	"wantastic-agent/internal/platform/sockprotect"
 )
-
-// defaultGateway returns the IPv4 default gateway. Linux (including OpenWrt)
-// reads the kernel routing table; elsewhere NAT-PMP is skipped and UPnP
-// (which discovers the gateway itself) is used.
-func defaultGateway() (netip.Addr, error) {
-	f, err := os.Open("/proc/net/route")
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	defer f.Close()
-	return parseProcNetRoute(f)
-}
 
 // parseProcNetRoute finds the default route's gateway in /proc/net/route
 // format: the address printed as a host-order integer, so its bytes are read

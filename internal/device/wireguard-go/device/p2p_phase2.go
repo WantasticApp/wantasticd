@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -185,7 +186,7 @@ func (c *P2PClient) classifyEpoch(epoch uint64) {
 			flags |= natFlagOnTCP
 		}
 		res = natResult{class: natV2Unknown, filter: natFilterUnknown}
-		c.device.log.Verbosef("[P2P] NAT classification skipped this epoch: %s", reason)
+		c.logf("[P2P] NAT classification skipped this epoch: %s", reason)
 	} else {
 		res = classifyNATv2(c.ctx, env, in)
 	}
@@ -221,7 +222,7 @@ func (c *P2PClient) classifyEpoch(epoch uint64) {
 	}
 	p.report = report
 	p.mu.Unlock()
-	c.device.log.Verbosef("[P2P] NAT class %s filter %s (A=%v B=%v samples=%v) for epoch %d",
+	c.logf("[P2P] NAT class %s filter %s (A=%v B=%v samples=%v) for epoch %d",
 		natClassName(res.class), natFilterName(res.filter), res.obsA, res.obsB, res.samples, epoch)
 	c.sendNatReport(report)
 }
@@ -253,7 +254,7 @@ func (c *P2PClient) phase2Resync(restarted bool) {
 	report := p.report
 	p.mu.Unlock()
 	if resend {
-		c.device.log.Verbosef("[P2P] Coordinator restarted; sending the NAT report for epoch %d again", epoch)
+		c.logf("[P2P] Coordinator restarted; sending the NAT report for epoch %d again", epoch)
 		c.sendNatReport(report)
 	}
 }
@@ -380,7 +381,7 @@ func (c *P2PClient) handleHubCaps(msg *P2PMessage) {
 	c.phase2.caps = &caps
 	c.phase2.mu.Unlock()
 	if first {
-		c.device.log.Verbosef("[P2P] Coordinator supports NAT reports (%d observers)", len(caps.Observers))
+		c.logf("[P2P] Coordinator supports NAT reports (%d observers)", len(caps.Observers))
 		c.phase2Tick()
 	}
 }
@@ -414,9 +415,10 @@ func (c *P2PClient) handlePunchDecline(msg *P2PMessage) {
 		peer.punchRequestedAt = time.Time{}
 		c.rebuildIndexesLocked()
 	}
+	c.notePunchResultLocked(d.TargetID, fmt.Sprintf("declined by the coordinator (reason %d)", d.Reason), now)
 	c.setRetryGateLocked(peer)
 	c.mu.Unlock()
-	c.device.log.Verbosef("[P2P] Coordinator declined a punch to %d (reason %d, retry after %ds)", d.TargetID, d.Reason, d.RetryAfterS)
+	c.logf("[P2P] Coordinator declined a punch to %d (reason %d, retry after %ds)", d.TargetID, d.Reason, d.RetryAfterS)
 }
 
 // reportPunchOutcome tells a Phase 2 hub how a punch ended.

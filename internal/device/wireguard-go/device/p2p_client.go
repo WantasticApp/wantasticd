@@ -40,8 +40,13 @@ const (
 	p2pDirectStaleAfter    = 4 * time.Minute
 
 	// p2pPeerForgetAfter drops discovery entries the coordinator stopped
-	// listing; it lists peers seen within 5 minutes.
-	p2pPeerForgetAfter = 10 * time.Minute
+	// listing; it lists peers seen within 5 minutes. Between full lists a
+	// Phase 0 coordinator sends only the peers that changed, and a full list
+	// goes out at the first poll (p2pPeerListInterval) after 5 minutes, so
+	// an idle peer is listed only about every 6 minutes. Three of those
+	// intervals (at least 2.5) keep one lost full list, a plain UDP control
+	// datagram, from forgetting every idle peer.
+	p2pPeerForgetAfter = 18 * time.Minute
 	// p2pReregisterInterval re-announces candidates so a restarted
 	// coordinator relearns them without waiting for an ID change.
 	p2pReregisterInterval = 60 * time.Second
@@ -179,6 +184,25 @@ type P2PClient struct {
 
 	// phase2 is NAT classification and outcome reporting (p2p_phase2.go).
 	phase2 p2pPhase2
+
+	// sweep holds the peers the idle sweep will punch (p2p_sweep.go);
+	// sweepSent counts the attempts it queued. epochReason is why the
+	// current epoch started. netChanges and netMoves count NetworkChanged
+	// calls and those that found the candidates moved, staleDirect the
+	// direct paths torn down because they went quiet. All guarded by mu.
+	sweep         map[uint32]struct{}
+	sweepSent     uint64
+	epochReason   string
+	netChanges    uint64
+	netMoves      uint64
+	lastNetChange time.Time
+	staleDirect   uint64
+	// events is the diagnostics' ring of control-plane events.
+	events p2pEventLog
+
+	// idleSpent is how much of this epoch's budget for punches no traffic
+	// asked for is spent (p2p_sweep.go). Guarded by mu.
+	idleSpent int
 }
 
 type DiscoveredPeer struct {
@@ -213,6 +237,11 @@ type DiscoveredPeer struct {
 	// path, for p2pDirectKeepalive.
 	lastTxBytes uint64
 	lastTxAt    time.Time
+
+	// lastPunchResult and lastPunchAt are the last attempt's result for
+	// the diagnostics ("direct", "timeout", "unavailable", ...).
+	lastPunchResult string
+	lastPunchAt     time.Time
 }
 
 type P2PState int
@@ -558,7 +587,51 @@ func (c *P2PClient) collectLocalCandidates(port int) []net.UDPAddr {
 	if preferred := conn.PreferredIPv6Interface(); preferred != "" {
 		keepIPv6OnInterface(local, preferred)
 	}
+	dropOverlayAddrs(local, c.overlayAddr)
 	return filterLocalCandidates(c.getDefaultLocalIP(), c.getDefaultLocalIP6(), local, c.tunName(), port)
+}
+
+// overlayAddr reports whether ip is one of the tunnel's own addresses
+// (Device.SetOwnAddresses: the configured Interface.Addresses, which the
+// utun carries). The tunnel interface is skipped by name; this also keeps
+// the overlay addresses out when the interface has a name the skip list does
+// not know (an app's tunnel, a renamed TUN). It is an exact match on purpose:
+// WireGuard's routes to the hub also hold Local Access LANs shared by other
+// sites (192.168.1.0/24, 192.168.88.0/24) and, on a config without
+// AllowedIPs, 0.0.0.0/0, so a route lookup would drop this device's own
+// physical LAN address.
+func (c *P2PClient) overlayAddr(ip net.IP) bool {
+	if c.device == nil {
+		return false
+	}
+	own := c.device.ownAddrs.Load()
+	if own == nil {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, a := range *own {
+		if a == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// dropOverlayAddrs removes the addresses overlay reports from ifaces.
+func dropOverlayAddrs(ifaces []p2pLocalInterface, overlay func(net.IP) bool) {
+	for i := range ifaces {
+		ips := ifaces[i].ips[:0]
+		for _, ip := range ifaces[i].ips {
+			if !overlay(ip) {
+				ips = append(ips, ip)
+			}
+		}
+		ifaces[i].ips = ips
+	}
 }
 
 // The IPv6 socket is pinned to the route's interface on macOS. Do not spend
@@ -751,9 +824,14 @@ func (c *P2PClient) announcedCandidates() (candidates []net.UDPAddr, localAddr n
 func (c *P2PClient) register() {
 	c.reregister.Store(false)
 	candidates, localAddr, local := c.announcedCandidates()
+	c.refreshIPv6Source(local)
 	c.mu.Lock()
-	if c.lastRegister.Load() != 0 && !equalUDPAddrs(c.registered, candidates) {
-		// An interface, route or port mapping changed.
+	if c.lastRegister.Load() != 0 && !sameCandidateNetworks(c.registered, candidates) {
+		// An interface, route or port mapping changed. Another order, or a
+		// new temporary IPv6 address in the same /64, is the same network:
+		// a new epoch would void every pair's 30-minute hold and spend a
+		// new punch budget on the same NATs. The Register below still
+		// tells the coordinator the new addresses.
 		c.startEpochLocked(time.Now(), "announced candidates changed")
 	}
 	c.localAddr = localAddr
@@ -764,9 +842,30 @@ func (c *P2PClient) register() {
 	c.mu.Unlock()
 
 	msg := c.registerMessage(candidates, localAddr)
-	c.device.log.Verbosef("[P2P] Registering with server using local=%v candidates=%d", localAddr, len(candidates))
+	c.logf("[P2P] Registering with server using local=%v candidates=%d", localAddr, len(candidates))
 	c.lastRegister.Store(time.Now().UnixNano())
 	c.sendToServer(msg)
+}
+
+// refreshIPv6Source keeps the macOS IPv6 socket sending from one of the
+// IPv6 addresses this Register announces: peers punch towards those, and a
+// stateful firewall in front of a peer drops replies from any other source.
+// The socket's source is pinned when it opens (conn.repinIPv6Source), and a
+// new address in the same /64 reopens nothing (it is not a move).
+func (c *P2PClient) refreshIPv6Source(local []net.UDPAddr) {
+	if c.device == nil {
+		return
+	}
+	// Not nil even when empty: nil asks only about a vanished source.
+	announced := make([]netip.Addr, 0, p2pMaxIPv6Candidates)
+	for _, candidate := range local {
+		if addr, ok := netip.AddrFromSlice(candidate.IP); ok && !addr.Unmap().Is4() {
+			announced = append(announced, addr)
+		}
+	}
+	if c.device.RefreshIPv6Source(announced) {
+		c.logf("[P2P] IPv6 source re-pinned to an announced address")
+	}
 }
 
 func (c *P2PClient) registerMessage(candidates []net.UDPAddr, localAddr net.UDPAddr) *P2PMessage {
@@ -914,9 +1013,9 @@ func (c *P2PClient) handleRegisterAck(msg *P2PMessage) {
 	c.mu.Unlock()
 
 	if previousID != 0 && previousID != msg.TargetID {
-		c.device.log.Verbosef("[P2P] Coordinator renumbered this device %d -> %d (coordinator restart)", previousID, msg.TargetID)
+		c.logf("[P2P] Coordinator renumbered this device %d -> %d (coordinator restart)", previousID, msg.TargetID)
 	}
-	c.device.log.Verbosef("[P2P] Registered with server. My ID: %d observed=%v", msg.TargetID, observedAddr)
+	c.logf("[P2P] Registered with server. My ID: %d observed=%v", msg.TargetID, observedAddr)
 	c.requestPeerList()
 	c.phase2Resync(previousID != 0 && previousID != msg.TargetID)
 	c.phase2Tick()
@@ -953,7 +1052,9 @@ func (c *P2PClient) requestPeerList() {
 func (c *P2PClient) startEpochLocked(now time.Time, reason string) {
 	c.epoch++
 	c.epochAt = now
+	c.epochReason = reason
 	c.prewarmDue = true
+	c.idleSpent = 0
 	for _, peer := range c.peers {
 		if peer.State == P2PStateTrying {
 			continue
@@ -963,9 +1064,8 @@ func (c *P2PClient) startEpochLocked(now time.Time, reason string) {
 			gate.Store(c.retryAtLocked(peer).UnixNano())
 		}
 	}
-	if c.device != nil {
-		c.device.log.Verbosef("[P2P] Network epoch %d: %s", c.epoch, reason)
-	}
+	c.sweepEpochLocked(reason)
+	c.logf("[P2P] Network epoch %d: %s (%d idle peer(s) queued)", c.epoch, reason, len(c.sweep))
 }
 
 // SetPrewarmPeers names peers (the selected exit node) to punch at the start
@@ -1029,9 +1129,7 @@ func (c *P2PClient) prewarm(now time.Time) {
 		}
 	}
 	c.mu.Unlock()
-	for _, id := range ids {
-		c.queueP2PAttempt(id)
-	}
+	c.queueIdleAttempts(ids)
 }
 
 func (c *P2PClient) handlePeerList(msg *P2PMessage) {
@@ -1090,6 +1188,10 @@ func (c *P2PClient) handlePeerList(msg *P2PMessage) {
 				LastUsed: now,
 			}
 			c.peers[peerID] = peer
+			// A new peer is punched by the idle sweep, traffic or not.
+			if msg.Payload[offset+73] == 1 {
+				c.sweepAddLocked(peerID)
+			}
 		}
 		// A failed peer that reconnected (the coordinator sees it at a new
 		// public address) gets a fresh attempt instead of waiting out the
@@ -1101,6 +1203,7 @@ func (c *P2PClient) handlePeerList(msg *P2PMessage) {
 				gate.Store(0)
 			}
 			retry = append(retry, peerID)
+			c.sweepAddLocked(peerID)
 		}
 
 		peer.PublicKey = publicKey
@@ -1131,10 +1234,8 @@ func (c *P2PClient) handlePeerList(msg *P2PMessage) {
 		c.phase2.mu.Unlock()
 		c.reregister.Store(true)
 	}
-	for _, peerID := range retry {
-		c.queueP2PAttempt(peerID)
-	}
-	c.device.log.Verbosef("[P2P] Discovered %d peers", count)
+	c.queueIdleAttempts(retry)
+	c.logf("[P2P] Discovered %d peers", count)
 }
 
 // udpAddrMoved reports whether a known address changed; learning an address
@@ -1182,7 +1283,7 @@ func (c *P2PClient) renumberPeerLocked(publicKey NoisePublicKey, newID uint32) b
 		delete(c.attemptGates, oldID)
 	}
 	c.peerKeyIndex[publicKey] = newID
-	c.device.log.Verbosef("[P2P] Peer %d renumbered to %d by the coordinator", oldID, newID)
+	c.logf("[P2P] Peer %d renumbered to %d by the coordinator", oldID, newID)
 	return true
 }
 
@@ -1431,7 +1532,7 @@ func (c *P2PClient) tryP2PByID(peerID uint32) bool {
 	if !changed && !awaitingAck {
 		candidates, _, _ := c.announcedCandidates()
 		c.mu.RLock()
-		changed = !equalUDPAddrs(candidates, c.registered)
+		changed = !sameCandidateNetworks(candidates, c.registered)
 		c.mu.RUnlock()
 	}
 	if changed || awaitingAck {
@@ -1505,12 +1606,13 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 			peer.declines++
 			// A decline opens no coordinator window.
 			peer.punchRequestedAt = time.Time{}
+			c.notePunchResultLocked(targetID, "unavailable (offline or not permitted)", now)
 			c.setRetryGateLocked(peer)
 			c.rebuildIndexesLocked()
 		}
 		c.mu.Unlock()
 		if declined {
-			c.device.log.Verbosef("[P2P] Coordinator has no punch for target %d (offline or not permitted)", targetID)
+			c.logf("[P2P] Coordinator has no punch for target %d (offline or not permitted)", targetID)
 		}
 		return
 	}
@@ -1545,6 +1647,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		peer.Endpoint = nil
 		peer.RelayPeer = nil
 		peer.State = P2PStateTrying
+		c.notePunchResultLocked(targetID, "peer punched again; direct path dropped", now)
 	}
 
 	if !relayedPubKey.IsZero() {
@@ -1557,7 +1660,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 			c.setRetryGateLocked(peer)
 			c.rebuildIndexesLocked()
 			c.mu.Unlock()
-			c.device.log.Errorf("[P2P] Punch relay key mismatch for target %d", targetID)
+			c.logErrf("[P2P] Punch relay key mismatch for target %d", targetID)
 			return
 		}
 	}
@@ -1568,7 +1671,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		c.setRetryGateLocked(peer)
 		c.rebuildIndexesLocked()
 		c.mu.Unlock()
-		c.device.log.Verbosef("[P2P] Punch relay missing public key for target %d", targetID)
+		c.logf("[P2P] Punch relay missing public key for target %d", targetID)
 		return
 	}
 	if !c.serverPeerKey.IsZero() && peer.PublicKey.Equals(c.serverPeerKey) {
@@ -1578,7 +1681,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		c.setRetryGateLocked(peer)
 		c.rebuildIndexesLocked()
 		c.mu.Unlock()
-		c.device.log.Errorf("[P2P] Refusing punch relay that targets the coordinator key")
+		c.logErrf("[P2P] Refusing punch relay that targets the coordinator key")
 		return
 	}
 
@@ -1599,7 +1702,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		}
 		peer.LastUsed = now
 		c.mu.Unlock()
-		c.device.log.Verbosef("[P2P] Punch relay for target %d joined the running attempt", targetID)
+		c.logf("[P2P] Punch relay for target %d joined the running attempt", targetID)
 		return
 	}
 
@@ -1622,7 +1725,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		c.setRetryGateLocked(peer)
 		c.rebuildIndexesLocked()
 		c.mu.Unlock()
-		c.device.log.Verbosef("[P2P] Refusing inbound punch relay for relay-pinned/denied target %d", targetID)
+		c.logf("[P2P] Refusing inbound punch relay for relay-pinned/denied target %d", targetID)
 		return
 	}
 
@@ -1655,7 +1758,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 	c.mu.Unlock()
 
 	if teardown != nil {
-		c.device.log.Verbosef("[P2P] Peer %d is punching again; leaving the direct path for the relay", targetID)
+		c.logf("[P2P] Peer %d is punching again; leaving the direct path for the relay", targetID)
 		c.teardownDirect(*teardown)
 	}
 
@@ -1666,7 +1769,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 			ipv6++
 		}
 	}
-	c.device.log.Verbosef("[P2P] Punch relay target=%d observed=%v local=%v candidates=%d targets=%d ipv6=%d nat=%s/%s spray=%d attempt=%d",
+	c.logf("[P2P] Punch relay target=%d observed=%v local=%v candidates=%d targets=%d ipv6=%d nat=%s/%s spray=%d attempt=%d",
 		targetID, session.ObservedAddr, session.LocalAddr, len(session.CandidateAddrs), len(plan.targets), ipv6,
 		plan.self, plan.peer, len(plan.spray), attempts)
 
@@ -1686,7 +1789,7 @@ func (c *P2PClient) handlePunchRelay(msg *P2PMessage) {
 		ended := c.endPunchSessionIfCurrentLocked(peer, session, time.Now(), false)
 		c.mu.Unlock()
 		if ended {
-			c.device.log.Verbosef("[P2P] Punch relay for peer %d could not be scheduled", targetID)
+			c.logf("[P2P] Punch relay for peer %d could not be scheduled", targetID)
 		}
 	}
 }
@@ -1838,7 +1941,8 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 				peer := c.peers[job.peerID]
 				failed := c.failPunchSessionIfCurrentLocked(peer, job.session, now)
 				if failed {
-					c.device.log.Verbosef("[P2P] Punch timeout for peer %d after %d targets — retry in ~%s",
+					c.notePunchResultLocked(job.peerID, "punch timed out", now)
+					c.logf("[P2P] Punch timeout for peer %d after %d targets — retry in ~%s",
 						job.peerID, len(job.targets), c.retryAtLocked(peer).Sub(now).Round(time.Second))
 				}
 				c.mu.Unlock()
@@ -1869,7 +1973,7 @@ func (c *P2PClient) holePunch(job p2pPunchJob) {
 			c.mu.RUnlock()
 			lo, hi := spray.step(time.Now(), promoted)
 			if lo == 0 && hi > 0 {
-				c.device.log.Verbosef("[P2P] Spraying %d ports towards peer %d", len(job.spray), job.peerID)
+				c.logf("[P2P] Spraying %d ports towards peer %d", len(job.spray), job.peerID)
 			}
 			for _, target := range job.spray[lo:hi] {
 				if !send(target) {
@@ -2062,18 +2166,6 @@ func min(a, b int) int {
 
 func equalUDPAddr(a, b net.UDPAddr) bool {
 	return a.Port == b.Port && a.IP.Equal(b.IP) && a.Zone == b.Zone
-}
-
-func equalUDPAddrs(a, b []net.UDPAddr) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !equalUDPAddr(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *P2PClient) makePunchPacket(session *P2PSession) []byte {
@@ -2280,9 +2372,9 @@ func (c *P2PClient) HandlePunch(packet []byte, addr *net.UDPAddr) {
 	}
 	job.relayPeer = c.relayPeerForIP(job.assignedIP)
 
-	c.device.log.Verbosef("[P2P] Authenticated punch from %v (ID %d); validating WireGuard handshake", addr, job.peerID)
+	c.logf("[P2P] Authenticated punch from %v (ID %d); validating WireGuard handshake", addr, job.peerID)
 	if observed := session.ObservedAddr; addr.IP.Equal(observed.IP) && addr.Port != observed.Port {
-		c.device.log.Verbosef("[P2P] Peer %d maps per destination: the coordinator saw port %d, its punch came from %d",
+		c.logf("[P2P] Peer %d maps per destination: the coordinator saw port %d, its punch came from %d",
 			job.peerID, observed.Port, addr.Port)
 	}
 	if err := c.prepareDirectPeer(job.publicKey, job.assignedIP, endpoint.DstToString()); err != nil {
@@ -2379,9 +2471,9 @@ func (c *P2PClient) validateAndPromote(job p2pPromotionJob) {
 					// The peer's initiation never arrived (it may not have
 					// authenticated us yet); initiate from this side.
 					initiate = true
-					c.device.log.Verbosef("[P2P] No handshake from peer %d yet; initiating", job.peerID)
+					c.logf("[P2P] No handshake from peer %d yet; initiating", job.peerID)
 					if err := c.startDirectKeepalive(job.publicKey); err != nil {
-						c.device.log.Verbosef("[P2P] Direct keepalive for peer %d: %v", job.peerID, err)
+						c.logf("[P2P] Direct keepalive for peer %d: %v", job.peerID, err)
 					}
 				}
 				continue
@@ -2417,6 +2509,7 @@ func (c *P2PClient) validateAndPromote(job p2pPromotionJob) {
 				peer.declines = 0
 				delete(c.pairMemory, peer.PublicKey)
 				c.noteDirectPeerLocked(peer.PublicKey, now)
+				c.notePunchResultLocked(job.peerID, "direct", now)
 				c.forgetSessionLocked(job.peerID, job.session)
 				c.rebuildIndexesLocked()
 			} else {
@@ -2431,7 +2524,7 @@ func (c *P2PClient) validateAndPromote(job p2pPromotionJob) {
 			}
 			c.reportPunchOutcome(job.peerID, job.session, punchOutcomeDirect, punchStagePromoted,
 				endpointAddrPort(job.endpoint.DstToString()))
-			c.device.log.Verbosef(
+			c.logf(
 				"[P2P] Direct path established with peer %d at %s in %s",
 				job.peerID,
 				job.endpoint.DstToString(),
@@ -2468,7 +2561,7 @@ func (c *P2PClient) restoreRelayRoute(ip net.IP, relayPeer *Peer) {
 	}
 	conf := fmt.Sprintf("public_key=%x\nallowed_ip=%s/32\n", key[:], ip4.String())
 	if err := c.device.IpcSet(conf); err != nil {
-		c.device.log.Errorf("[P2P] Failed to restore relay route for %s: %v", ip4, err)
+		c.logErrf("[P2P] Failed to restore relay route for %s: %v", ip4, err)
 	}
 }
 
@@ -2499,6 +2592,7 @@ func (c *P2PClient) failDirectPromotion(job p2pPromotionJob, cause error) {
 		peer.State = P2PStateFailed
 		peer.LastUsed = now
 		peer.PunchAttempts++
+		c.notePunchResultLocked(job.peerID, "handshake failed: "+cause.Error(), now)
 		c.rememberFailureLocked(peer, job.session.ObservedAddr, now)
 		c.setRetryGateLocked(peer)
 		c.forgetSessionLocked(job.peerID, job.session)
@@ -2516,7 +2610,7 @@ func (c *P2PClient) failDirectPromotion(job p2pPromotionJob, cause error) {
 	} else {
 		c.dropOrphanCandidate(job)
 	}
-	c.device.log.Verbosef("[P2P] Direct path validation failed for peer %d; relay remains active: %v", job.peerID, cause)
+	c.logf("[P2P] Direct path validation failed for peer %d; relay remains active: %v", job.peerID, cause)
 }
 
 // dropOrphanCandidate removes the WireGuard candidate a superseded promotion
@@ -2664,98 +2758,130 @@ func (c *P2PClient) maintenanceLoop() {
 			return
 		case <-ticker.C:
 		}
-
 		tick := time.Now()
-		c.maintainEpoch(lastTick, tick)
+		c.maintenanceTick(lastTick, tick)
 		lastTick = tick.Round(0)
-		if c.defaultRouteChanged() {
-			// Register from the new route this tick: the coordinator learns
-			// the new observed address, and the RegisterAck or the changed
-			// candidates start the epoch.
-			c.device.log.Verbosef("[P2P] Default route changed; registering again")
-			c.reregister.Store(true)
-		}
-		c.mu.RLock()
-		myID := c.myID
-		c.mu.RUnlock()
-		if c.registerDue(time.Now()) {
-			c.register()
-		}
-		if myID == 0 {
-			continue
-		}
+	}
+}
 
-		if c.peerListDue(time.Now()) {
-			c.requestPeerList()
-		}
-		c.phase2Tick()
+// maintenanceTick is one tick of the maintenance loop; lastTick is when the
+// previous one ran.
+func (c *P2PClient) maintenanceTick(lastTick, tick time.Time) {
+	c.maintainEpoch(lastTick, tick)
+	if c.defaultRouteChanged() {
+		// Register from the new route this tick: the coordinator learns
+		// the new observed address, and the RegisterAck or the changed
+		// candidates start the epoch.
+		c.logf("[P2P] Default route changed; registering again")
+		c.reregister.Store(true)
+	}
+	c.mu.RLock()
+	myID := c.myID
+	c.mu.RUnlock()
+	if c.registerDue(time.Now()) {
+		c.register()
+	}
+	if myID == 0 {
+		return
+	}
 
-		var removeDirect []p2pDirectTeardown
-		var keepalive []*Peer
-		c.mu.Lock()
-		now := time.Now()
-		indexesChanged := c.forgetUnlistedPeersLocked(now)
-		for id, peer := range c.peers {
-			switch peer.State {
-			case P2PStateTrying:
-				if now.Sub(peer.LastUsed) > p2pStalledAttemptTTL {
-					peer.State = P2PStateFailed
-					peer.LastUsed = now
-					if c.sessions[id] == nil {
-						// The coordinator never answered: back off like a
-						// decline, no punch was tried.
-						peer.declines++
-					} else {
-						peer.PunchAttempts++
-					}
-					delete(c.pendingPunch, id)
-					c.setRetryGateLocked(peer)
-					c.discardSessionLocked(id)
-					indexesChanged = true
-				}
-			case P2PStateEstablished:
-				wgPeer := c.device.LookupPeer(peer.PublicKey)
-				lastHandshake := int64(0)
-				if wgPeer != nil {
-					lastHandshake = wgPeer.lastHandshakeNano.Load()
-				}
-				if wgPeer != nil && directKeepaliveDue(peer, wgPeer.txBytes.Load(), now) {
-					keepalive = append(keepalive, wgPeer)
-				}
-				c.noteDirectPeerLocked(peer.PublicKey, now)
-				if lastHandshake == 0 || now.Sub(time.Unix(0, lastHandshake)) > p2pDirectStaleAfter {
-					peer.State = P2PStateFailed
-					peer.Endpoint = nil
-					peer.LastUsed = now
+	if c.peerListDue(time.Now()) {
+		c.requestPeerList()
+	}
+	c.phase2Tick()
+
+	now := time.Now()
+	c.maintainPeers(now)
+	c.prewarm(now)
+	c.sweepTick(now)
+	if dropped := c.droppedControl.Swap(0); dropped > 0 {
+		c.logf("[P2P] Dropped %d control datagrams while the bounded queue was full", dropped)
+	}
+	if dropped := c.droppedAttempts.Swap(0); dropped > 0 {
+		c.logf("[P2P] Coalesced %d direct-path attempts while the queue was full", dropped)
+	}
+}
+
+// maintainPeers ends stalled attempts, keeps direct paths' NAT mappings
+// open and returns direct paths that went quiet to the relay.
+//
+// A direct path whose last handshake is older than p2pDirectStaleAfter is
+// dead (a NAT mapping expired, the peer moved or slept, this device slept).
+// That is not a failed punch: the pair punched fine, so it goes back to
+// discovered, not failed, and the idle sweep punches it again once the
+// usual backoff has passed (sooner at an epoch start: a wake from sleep
+// pre-warms it in the same tick). Marking it failed made the wake epoch's
+// pre-warm refuse it, so recently direct peers stayed relayed after every
+// sleep until traffic or the next epoch asked again.
+func (c *P2PClient) maintainPeers(now time.Time) {
+	var removeDirect []p2pDirectTeardown
+	var keepalive []*Peer
+	c.mu.Lock()
+	indexesChanged := c.forgetUnlistedPeersLocked(now)
+	for id, peer := range c.peers {
+		switch peer.State {
+		case P2PStateTrying:
+			if now.Sub(peer.LastUsed) > p2pStalledAttemptTTL {
+				peer.State = P2PStateFailed
+				peer.LastUsed = now
+				if c.sessions[id] == nil {
+					// The coordinator never answered: back off like a
+					// decline, no punch was tried.
+					peer.declines++
+					c.notePunchResultLocked(id, "no answer from the coordinator", now)
+				} else {
 					peer.PunchAttempts++
-					c.setRetryGateLocked(peer)
-					removeDirect = append(removeDirect, p2pDirectTeardown{
-						publicKey:  peer.PublicKey,
-						assignedIP: append(net.IP(nil), peer.AssignedIP...),
-						relayPeer:  peer.RelayPeer,
-					})
-					indexesChanged = true
+					c.notePunchResultLocked(id, "stalled", now)
 				}
+				delete(c.pendingPunch, id)
+				c.setRetryGateLocked(peer)
+				c.discardSessionLocked(id)
+				indexesChanged = true
+			}
+		case P2PStateEstablished:
+			wgPeer := c.device.LookupPeer(peer.PublicKey)
+			lastHandshake := int64(0)
+			if wgPeer != nil {
+				lastHandshake = wgPeer.lastHandshakeNano.Load()
+			}
+			if wgPeer != nil && directKeepaliveDue(peer, wgPeer.txBytes.Load(), now) {
+				keepalive = append(keepalive, wgPeer)
+			}
+			c.noteDirectPeerLocked(peer.PublicKey, now)
+			if lastHandshake == 0 || now.Sub(time.Unix(0, lastHandshake)) > p2pDirectStaleAfter {
+				age := "never"
+				if lastHandshake != 0 {
+					age = now.Sub(time.Unix(0, lastHandshake)).Round(time.Second).String()
+				}
+				c.logf("[P2P] Direct path to peer %d went quiet (last handshake %s); back to the relay", id, age)
+				peer.State = P2PStateDiscovered
+				peer.Endpoint = nil
+				peer.EstablishedAt = time.Time{}
+				peer.LastUsed = now
+				peer.PunchAttempts++
+				c.staleDirect++
+				c.notePunchResultLocked(id, "direct path went quiet", now)
+				c.setRetryGateLocked(peer)
+				c.sweepAddLocked(id)
+				removeDirect = append(removeDirect, p2pDirectTeardown{
+					publicKey:  peer.PublicKey,
+					assignedIP: append(net.IP(nil), peer.AssignedIP...),
+					relayPeer:  peer.RelayPeer,
+				})
+				indexesChanged = true
 			}
 		}
-		if indexesChanged {
-			c.rebuildIndexesLocked()
-		}
-		c.mu.Unlock()
+	}
+	if indexesChanged {
+		c.rebuildIndexesLocked()
+	}
+	c.mu.Unlock()
 
-		for _, stale := range removeDirect {
-			c.teardownDirect(stale)
-		}
-		for _, wgPeer := range keepalive {
-			wgPeer.SendKeepalive()
-		}
-		c.prewarm(now)
-		if dropped := c.droppedControl.Swap(0); dropped > 0 {
-			c.device.log.Verbosef("[P2P] Dropped %d control datagrams while the bounded queue was full", dropped)
-		}
-		if dropped := c.droppedAttempts.Swap(0); dropped > 0 {
-			c.device.log.Verbosef("[P2P] Coalesced %d direct-path attempts while the queue was full", dropped)
-		}
+	for _, stale := range removeDirect {
+		c.teardownDirect(stale)
+	}
+	for _, wgPeer := range keepalive {
+		wgPeer.SendKeepalive()
 	}
 }
 

@@ -22,7 +22,7 @@ import (
 // docs/embed-core-contract.md §9 and that only network.changed needs a
 // running core.
 func TestCoreOpsCoverContract(t *testing.T) {
-	for _, op := range []string{"network.changed", "power.changed", "version", "claim.wait", "config.from_claim"} {
+	for _, op := range []string{"network.changed", "power.changed", "version", "claim.wait", "config.from_claim", "diagnostics"} {
 		if _, ok := coreOps[op]; !ok {
 			t.Errorf("op %s is missing", op)
 		}

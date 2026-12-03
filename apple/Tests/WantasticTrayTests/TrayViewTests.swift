@@ -126,6 +126,37 @@ private let fs = String(figureSpace)
     #expect(deriveTrayView(StatusResponse(running: true, deviceRunning: true), GatewayLatency(), en).loginURL == "")
 }
 
+/// Signed out, the menu is the header, the sign-in card with its link,
+/// Account, More and Quit: nothing that needs a session, and no switch.
+@Test func signedOutRootRows() {
+    let st = StatusResponse(running: true, claim: ClaimStatus(url: "https://wantastic.app/claim?key=abc", publicKey: "abc"))
+    let v = deriveTrayView(st, GatewayLatency(), en)
+    #expect(traySignedOut(v) && !trayHeaderShowsToggle(v))
+    #expect(trayRootRows(v) == [.header, .statsSeparator, .signInCard, .loginBrowser, .controlsSeparator, .account,
+                                .moreSeparator, .more, .quit])
+
+    // A claim without its link yet: no card, and still one separator at a time.
+    var noLink = v
+    noLink.loginURL = ""
+    #expect(trayRootRows(noLink) == [.header, .statsSeparator, .account, .moreSeparator, .more, .quit])
+}
+
+/// Every other state keeps the signed-in layout: all rows but the sign-in pair.
+@Test(arguments: [
+    StatusResponse?.none,
+    StatusResponse(running: true, deviceRunning: false),
+    StatusResponse(running: true, deviceRunning: true),
+    StatusResponse(running: true, deviceRunning: true,
+                   exitNodeState: ExitNodeStatus(using: ExitUse(ip: "10.0.0.5", hostname: "mini", state: "active"))),
+])
+func signedInRootRowsUnchanged(_ st: StatusResponse?) {
+    let v = deriveTrayView(st, GatewayLatency(), en)
+    #expect(!traySignedOut(v) && trayHeaderShowsToggle(v))
+    #expect(trayRootRows(v) == [.header, .exitNode, .statsSeparator, .address, .latency, .traffic, .controlsSeparator,
+                                .exitOffer, .localNetwork, .account, .peersSeparator, .peers, .ping, .pingResult,
+                                .moreSeparator, .more, .quit])
+}
+
 // The tunnel-up-but-offline state: driven by the core's hub handshake facts
 // (menu open or not) and by consecutive unanswered gateway probes while the
 // menu is open.

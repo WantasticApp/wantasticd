@@ -25,6 +25,15 @@ enum RowMetrics {
     static let trashSize: CGFloat = 13
     static let trashHit: CGFloat = 28
     static let rootMaxWidth: CGFloat = 328
+    /// The sign-in card: the QR's white backing, its corner and the space
+    /// around it.
+    static let qrPad: CGFloat = 10
+    static let qrRadius: CGFloat = 10
+    static let cardTop: CGFloat = 10
+    static let cardGap: CGFloat = 10
+    static let cardTitleH: CGFloat = 18
+    static let cardSubtitleH: CGFloat = 16
+    static let cardBottom: CGFloat = 8
 }
 
 /// How a root row is drawn: the primary control card, the ping result, and
@@ -36,6 +45,9 @@ enum RowStyle: Int {
     case address = 3
     case latency = 4
     case traffic = 5
+    /// Signed out: the login QR code on a white card, `text` as its title and
+    /// `statusText` as its subtitle, centred. Never highlighted.
+    case signIn = 6
 }
 
 /// An SF Symbol rendered in a colour, as a non-template image: AppKit applies
@@ -88,6 +100,10 @@ final class TrayRowView: NSView {
     var statusTone: TrayTone = .neutral { didSet { if statusTone != oldValue { sync() } } }
     /// A symbol drawn in the root menu's icon column.
     var leadingSymbol: String? { didSet { sync() } }
+    /// The primary card draws its connect switch (hidden while signed out).
+    var showsToggle = true { didSet { if showsToggle != oldValue { sync() } } }
+    /// Mirrors the drawn layout for a right-to-left menu.
+    var rightToLeft = false { didSet { if rightToLeft != oldValue { sync() } } }
     /// The status item's menu; root rows span its whole width.
     weak var rootMenu: NSMenu?
 
@@ -167,12 +183,16 @@ final class TrayRowView: NSView {
         if reserveState && item.state != .on { item.state = .on }
         let key = "\(text)|\(item.isEnabled)|\(checked)|\(item.isHighlighted)|\(image.map { ObjectIdentifier($0).hashValue } ?? 0)|"
             + "\(trash.rawValue)|\(style.rawValue)|\(statusText)|\(statusTone.rawValue)|\(leadingSymbol ?? "")|\(tip ?? "")"
+            + "|\(showsToggle)|\(rightToLeft)"
         guard key != drawn else { return }
         drawn = key
         toolTip = tip ?? item.toolTip
         if style == .hero {
             setAccessibilityRole(.button)
-            setAccessibilityLabel("Wantastic, \(statusText), \(text)")
+            setAccessibilityLabel(showsToggle ? "Wantastic, \(statusText), \(text)" : "Wantastic, \(statusText)")
+        } else if style == .signIn {
+            setAccessibilityRole(.image)
+            setAccessibilityLabel("\(text), \(statusText)")
         } else {
             setAccessibilityLabel(text)
         }
@@ -181,9 +201,10 @@ final class TrayRowView: NSView {
         switch style {
         case .hero: h = 56
         case .address, .latency, .traffic: h = 30
+        case .signIn: h = Self.signInHeight
         default: h = RowMetrics.rowHeight
         }
-        if let image { h += image.size.height + 8 }
+        if let image, style != .signIn { h += image.size.height + 8 }
         if w > frame.width || h != frame.height { setFrameSize(NSSize(width: max(w, frame.width), height: h)) }
         needsDisplay = true
     }
@@ -259,6 +280,10 @@ final class TrayRowView: NSView {
     /// control: a large title and switch, then quiet status and spacious
     /// detail rows.
     private func drawCardRow(_ item: NSMenuItem) {
+        if style == .signIn {
+            drawSignInCard()
+            return
+        }
         let selected = item.isEnabled && item.isHighlighted
         if selected {
             NSColor.labelColor.withAlphaComponent(0.08).setFill()
@@ -283,20 +308,30 @@ final class TrayRowView: NSView {
             let subAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: statusColor,
                 .paragraphStyle: para]
+            if rightToLeft {
+                para.alignment = .right
+                para.baseWritingDirection = .rightToLeft
+            }
+            var titleAttrsAligned = titleAttrs
+            if rightToLeft { titleAttrsAligned[.paragraphStyle] = para }
+            let switchSpace = showsToggle ? RowMetrics.heroSwitchW + 10 : 0
             ("Wantastic" as NSString).draw(
-                in: NSRect(x: inset, y: 27, width: bounds.width - 2 * inset - RowMetrics.heroSwitchW - 10, height: 21),
-                withAttributes: titleAttrs)
+                in: mirrored(NSRect(x: inset, y: 27, width: bounds.width - 2 * inset - switchSpace, height: 21)),
+                withAttributes: titleAttrsAligned)
             statusColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: inset + 2, y: 12, width: 5, height: 5)).fill()
+            NSBezierPath(ovalIn: mirrored(NSRect(x: inset + 2, y: 12, width: 5, height: 5))).fill()
             ((statusText.isEmpty ? text : statusText) as NSString).draw(
-                in: NSRect(x: inset + 12, y: 8, width: bounds.width - 2 * inset - 12, height: 16), withAttributes: subAttrs)
-            let track = NSRect(x: bounds.width - inset - RowMetrics.heroSwitchW, y: 22,
-                               width: RowMetrics.heroSwitchW, height: RowMetrics.heroSwitchH)
+                in: mirrored(NSRect(x: inset + 12, y: 8, width: bounds.width - 2 * inset - 12, height: 16)),
+                withAttributes: subAttrs)
+            guard showsToggle else { return }
+            let track = mirrored(NSRect(x: bounds.width - inset - RowMetrics.heroSwitchW, y: 22,
+                                        width: RowMetrics.heroSwitchW, height: RowMetrics.heroSwitchH))
             var trackColor: NSColor = checked ? .controlAccentColor : NSColor.labelColor.withAlphaComponent(0.20)
             if !item.isEnabled { trackColor = trackColor.withAlphaComponent(0.42) }
             trackColor.setFill()
             NSBezierPath(roundedRect: track, xRadius: RowMetrics.heroSwitchH / 2, yRadius: RowMetrics.heroSwitchH / 2).fill()
-            let knob = NSRect(x: checked ? track.maxX - 34 : track.minX + 2, y: track.minY + 2, width: 32, height: 20)
+            let on = checked != rightToLeft // a mirrored switch is on at its left
+            let knob = NSRect(x: on ? track.maxX - 34 : track.minX + 2, y: track.minY + 2, width: 32, height: 20)
             NSColor.white.setFill()
             NSBezierPath(roundedRect: knob, xRadius: 10, yRadius: 10).fill()
         case .pingResult:
@@ -319,5 +354,55 @@ final class TrayRowView: NSView {
                            width: bounds.width - RowMetrics.rootTitleX - 15, height: 20),
                 withAttributes: attrs)
         }
+    }
+
+    /// The sign-in card's height: the QR on its white backing, then the
+    /// title and subtitle.
+    static var signInHeight: CGFloat {
+        RowMetrics.cardTop + loginQRPoints + 2 * RowMetrics.qrPad + RowMetrics.cardGap + RowMetrics.cardTitleH
+            + RowMetrics.cardSubtitleH + RowMetrics.cardBottom
+    }
+
+    /// r flipped across the row's vertical centre line in a right-to-left
+    /// menu.
+    private func mirrored(_ r: NSRect) -> NSRect {
+        guard rightToLeft else { return r }
+        return NSRect(x: bounds.width - r.maxX, y: r.minY, width: r.width, height: r.height)
+    }
+
+    /// The signed-out card: the login QR code centred on a white rounded
+    /// backing (so it scans in dark mode too), with its title and subtitle
+    /// centred under it. It draws no selection: the row under it is the
+    /// action.
+    private func drawSignInCard() {
+        let side = loginQRPoints + 2 * RowMetrics.qrPad
+        let backing = NSRect(x: floor((bounds.width - side) / 2),
+                             y: bounds.height - RowMetrics.cardTop - side, width: side, height: side)
+        NSColor.white.setFill()
+        NSBezierPath(roundedRect: backing, xRadius: RowMetrics.qrRadius, yRadius: RowMetrics.qrRadius).fill()
+        if let image {
+            NSGraphicsContext.current?.imageInterpolation = .none
+            image.draw(in: backing.insetBy(dx: RowMetrics.qrPad, dy: RowMetrics.qrPad))
+        }
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineBreakMode = .byTruncatingTail
+        para.baseWritingDirection = rightToLeft ? .rightToLeft : .natural
+        let menuFont = enclosingMenuItem?.menu?.font ?? NSFont.menuFont(ofSize: 0)
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: menuFont.pointSize, weight: .semibold),
+            .foregroundColor: NSColor.labelColor, .paragraphStyle: para]
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: para]
+        let inset = RowMetrics.rootInset
+        let titleY = backing.minY - RowMetrics.cardGap - RowMetrics.cardTitleH
+        (text as NSString).draw(
+            in: NSRect(x: inset, y: titleY, width: bounds.width - 2 * inset, height: RowMetrics.cardTitleH),
+            withAttributes: titleAttrs)
+        (statusText as NSString).draw(
+            in: NSRect(x: inset, y: titleY - RowMetrics.cardSubtitleH, width: bounds.width - 2 * inset,
+                       height: RowMetrics.cardSubtitleH),
+            withAttributes: subAttrs)
     }
 }

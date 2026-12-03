@@ -155,7 +155,7 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
     let ops = ProviderOp.allCases.map(\.rawValue)
     #expect(ops == ["status", "connect", "disconnect", "exitnode.status", "exitnode.offer", "exitnode.jumpto",
                     "exitnode.comeback", "localaccess", "ping", "accounts", "accounts.add", "accounts.use",
-                    "accounts.remove", "accounts.rename"])
+                    "accounts.remove", "accounts.rename", "diagnostics"])
 }
 
 @MainActor
@@ -506,4 +506,26 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
     signedIn = true
     try await c.connect()
     #expect(tunnel.startConfigs == [#"{"server":"x"}"#, nil])
+}
+
+@MainActor
+@Test func diagnosticsAreCopiedPrettyPrinted() async throws {
+    let tunnel = FakeTunnel(.connected)
+    tunnel.fake.replies[.status] = connectedStatus
+    tunnel.fake.replies[.diagnostics] =
+        #"{"ok":true,"running":true,"p2p":{"direct":0,"relay":9,"peers":[]},"log":["Core started"]}"#
+    let c = makeController(tunnel)
+    await c.load()
+    let text = try await c.diagnostics()
+    #expect(tunnel.fake.requests.last == .diagnostics)
+    let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    #expect((object["log"] as? [String]) == ["Core started"])
+    #expect(text.contains("\n"), "pretty-printed for a support ticket")
+}
+
+@MainActor
+@Test func diagnosticsNeedTheTunnel() async {
+    let c = makeController(FakeTunnel(.disconnected))
+    await c.load()
+    await #expect(throws: ControlError.tunnelNotRunning) { try await c.diagnostics() }
 }

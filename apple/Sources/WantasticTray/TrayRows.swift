@@ -226,3 +226,85 @@ public func insidePolygon(_ px: Double, _ py: Double, _ poly: [(x: Double, y: Do
     }
     return inside
 }
+
+// MARK: Root rows
+
+/// The root menu's rows (separators included), in menu order.
+public enum TrayRootRow: Int, CaseIterable, Sendable {
+    case header
+    case exitNode
+    case statsSeparator
+    case address
+    case latency
+    case traffic
+    /// Signed out: the QR code with its title and subtitle.
+    case signInCard
+    case loginBrowser
+    case controlsSeparator
+    case exitOffer
+    case localNetwork
+    case account
+    case peersSeparator
+    case peers
+    case ping
+    case pingResult
+    case moreSeparator
+    case more
+    case quit
+
+    var isSeparator: Bool {
+        self == .statsSeparator || self == .controlsSeparator || self == .peersSeparator || self == .moreSeparator
+    }
+}
+
+/// Signed out: the device waits for its claim, so nothing needs a session.
+public func traySignedOut(_ v: TrayView) -> Bool { v.state == .notSignedIn }
+
+/// The primary card's connect switch shows only when there is something to
+/// connect.
+public func trayHeaderShowsToggle(_ v: TrayView) -> Bool { !traySignedOut(v) }
+
+/// The root rows v shows, in menu order. Signed in (or with the service
+/// down) every row but the sign-in pair shows; signed out only the header,
+/// the sign-in card and its link, Account, More and Quit. Separators never
+/// lead, trail or follow one another.
+public func trayRootRows(_ v: TrayView) -> [TrayRootRow] {
+    let wanted: [TrayRootRow]
+    if traySignedOut(v) {
+        var rows: [TrayRootRow] = [.header, .statsSeparator]
+        if !v.loginURL.isEmpty { rows += [.signInCard, .loginBrowser] }
+        rows += [.controlsSeparator, .account, .moreSeparator, .more, .quit]
+        wanted = rows
+    } else {
+        wanted = TrayRootRow.allCases.filter { $0 != .signInCard && $0 != .loginBrowser }
+    }
+    var out: [TrayRootRow] = []
+    for r in wanted {
+        if r.isSeparator && (out.last?.isSeparator ?? true) { continue }
+        out.append(r)
+    }
+    while out.last?.isSeparator == true { out.removeLast() }
+    return out
+}
+
+// MARK: Diagnostics
+
+/// What "Copy diagnostics" copies when the core cannot answer (the tunnel
+/// is down, or the request failed): the app's own view, in the same JSON
+/// shape's leading fields, so a support report is never empty.
+public func trayDiagnosticsFallback(appVersion: String, tunnel: String, error: String, now: Date = Date()) -> String {
+    let info = ProcessInfo.processInfo
+    let object: [String: Any] = [
+        "ok": false,
+        "error": error,
+        "generated_at": ISO8601DateFormatter().string(from: now),
+        "source": "app",
+        "app_version": appVersion,
+        "tunnel": tunnel,
+        "os": "macOS " + info.operatingSystemVersionString,
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else {
+        return "{}"
+    }
+    return String(decoding: data, as: UTF8.self)
+}

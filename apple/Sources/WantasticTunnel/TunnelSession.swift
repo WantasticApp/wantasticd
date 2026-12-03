@@ -107,23 +107,30 @@ public actor TunnelSession {
 
     private func startPathWatcher() {
         guard let pathSource, pathWatcher == nil else { return }
-        let watcher = NetworkPathWatcher(source: pathSource, debounce: pathDebounce) { [weak self] in
+        let watcher = NetworkPathWatcher(source: pathSource, debounce: pathDebounce) { [weak self] reason in
             guard let self else { return }
-            Task { await self.networkChanged() }
+            Task { await self.networkChanged(reason: reason) }
         }
         pathWatcher = watcher
         watcher.start()
     }
 
-    /// The request sent when the network path changed.
-    static let networkChangedRequest = #"{"op":"network.changed"}"#
+    /// The request sent when the network path changed; reason says what
+    /// moved, for the core's log and diagnostics.
+    static func networkChangedRequest(reason: String) -> String {
+        let object: [String: String] = ["op": "network.changed", "reason": reason]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+            return #"{"op":"network.changed"}"#
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
 
     /// Tells the core the network path changed, so it gathers its P2P
     /// candidates and punches again now instead of on its next timer.
-    func networkChanged() async {
+    func networkChanged(reason: String) async {
         guard running else { return }
-        logger.info("network path changed")
-        let reply = await request(Data(Self.networkChangedRequest.utf8))
+        logger.info("network path changed: \(reason, privacy: .public)")
+        let reply = await request(Data(Self.networkChangedRequest(reason: reason).utf8))
         let object = try? JSONSerialization.jsonObject(with: reply) as? [String: Any]
         if object?["ok"] as? Bool != true {
             logger.error("network.changed: \(String(decoding: reply, as: UTF8.self), privacy: .public)")

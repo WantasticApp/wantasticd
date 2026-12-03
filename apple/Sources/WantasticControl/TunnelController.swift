@@ -52,6 +52,8 @@ public final class TunnelController {
     /// localhost client.
     public static let statusTimeout: Duration = .seconds(3)
     public static let actionTimeout: Duration = .seconds(45)
+    /// Diagnostics read the status and a few hundred kilobytes of log.
+    public static let diagnosticsTimeout: Duration = .seconds(10)
     /// How long Connect waits for the extension to come up.
     public static let startTimeout: Duration = .seconds(30)
     /// How long a start may still read "disconnected" before the system
@@ -398,6 +400,18 @@ public final class TunnelController {
         -> PingResponse {
         try await send(.ping(ip: ip, count: count, intervalMs: intervalMs, timeoutMs: timeoutMs),
                        as: PingResponse.self)
+    }
+
+    /// The core's support data (its last log lines, per-peer P2P state and
+    /// status) as JSON, pretty-printed when it parses. It holds no private
+    /// key: the core withholds any.
+    public func diagnostics() async throws -> String {
+        let reply = try await send(.diagnostics, timeout: Self.diagnosticsTimeout)
+        if let object = try? JSONSerialization.jsonObject(with: reply),
+           let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
+            return String(decoding: pretty, as: UTF8.self)
+        }
+        return String(decoding: reply, as: UTF8.self)
     }
 
     @discardableResult

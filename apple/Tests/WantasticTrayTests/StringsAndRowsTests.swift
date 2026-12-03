@@ -126,3 +126,13 @@ private func verbs(_ template: String) -> [Character] {
     #expect(endpointHost("") == "")
     #expect(trayDuration(59.6) == "1m00s" && trayDuration(90_000) == "1d01h")
 }
+
+@Test func diagnosticsFallbackSaysWhyAndWhat() throws {
+    let text = trayDiagnosticsFallback(appVersion: "1.0.0", tunnel: "disconnected", error: "The tunnel is not running",
+                                       now: Date(timeIntervalSince1970: 1_800_000_000))
+    let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    #expect(object["ok"] as? Bool == false && object["source"] as? String == "app")
+    #expect(object["app_version"] as? String == "1.0.0" && object["tunnel"] as? String == "disconnected")
+    #expect(object["error"] as? String == "The tunnel is not running")
+    #expect(object["generated_at"] as? String == "2027-01-15T08:00:00Z")
+}

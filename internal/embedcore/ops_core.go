@@ -26,6 +26,7 @@ import (
 // onboarding.
 var coreOps = map[string]func(req map[string]json.RawMessage) []byte{
 	opNetworkChanged:    networkChanged,
+	"diagnostics":       diagnostics,
 	"power.changed":     powerChanged,
 	"version":           versionOp,
 	"claim.wait":        claimWait,
@@ -36,9 +37,10 @@ var coreOps = map[string]func(req map[string]json.RawMessage) []byte{
 // path (NWPathMonitor, ConnectivityManager).
 const opNetworkChanged = "network.changed"
 
-// networkChanged starts a network epoch: the tunnel's sockets reopen on the
-// new path (through the protect hook again), the hub learns the new address
-// and P2P gathers its candidates and punches again at once. The fields of
+// networkChanged has P2P gather and register its candidates at once; on a
+// real move (device.Device.NetworkChanged decides) the tunnel's sockets also
+// reopen on the new path (through the protect hook again), the hub learns
+// the new address and direct paths are punched again. The fields of
 // the underlying network, net_handle (which network new sockets are bound
 // to) and dns_servers (which servers resolve the core's own names), are kept
 // even when the core is not running, so a sessionless claim.wait uses them;
@@ -67,6 +69,7 @@ func networkChanged(req map[string]json.RawMessage) []byte {
 	if core.session() == nil {
 		return errorReply("the core is not running")
 	}
+	noteNetworkChanged(a.Reason)
 	power.networkEpoch(powerNow())
 	if a.Reason != "" || a.Transport != "" {
 		log.Printf("Network changed (%s): transport %s, metered %t, IPv6 %t", a.Reason, a.Transport, a.Metered, a.HasIPv6)
@@ -125,7 +128,7 @@ var (
 	powerNow   = time.Now
 	powerEpoch = func() error {
 		if agt := running(); agt != nil {
-			return agt.NetworkChanged()
+			return agt.WokeFromSleep()
 		}
 		return nil
 	}
@@ -134,7 +137,9 @@ var (
 // powerChanged records the host's power state: screen_on, idle (Android
 // Doze) and power_save. The device is asleep while idle; a wake after more
 // than wakeEpochAfter starts a network epoch at once rather than waiting for
-// a timer to notice the dead paths, unless a network.changed just started
+// a timer to notice the dead paths (device.Device.WokeFromSleep: keepalives
+// and a P2P epoch even when nothing moved, since NAT mappings expire during
+// Doze; the sockets reopen only for a move or a new net_handle), unless a network.changed just started
 // one or a wake epoch ran within wakeEpochEvery. The P2P engine reading the
 // state to slow its pre-warming and polling while asleep is the P2P side's
 // to add.

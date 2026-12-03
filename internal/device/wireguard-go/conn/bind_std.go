@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -24,22 +25,34 @@ var (
 	_ Bind = (*StdNetBind)(nil)
 )
 
+// ipv6Pin is where the IPv6 socket sends from on macOS: the interface it is
+// bound to (IPV6_BOUND_IF), the source address on it and the IPV6_PKTINFO
+// control message carrying both. Zero elsewhere, and on a Mac without an
+// IPv6 default route; src and control are nil when the interface has no
+// public address.
+type ipv6Pin struct {
+	ifIndex int
+	src     net.IP
+	control []byte
+}
+
 // StdNetBind implements Bind for all platforms. While Windows has its own Bind
 // (see bind_windows.go), it may fall back to StdNetBind.
 // TODO: Remove usage of ipv{4,6}.PacketConn when net.UDPConn has comparable
 // methods for sending and receiving multiple datagrams per-syscall. See the
 // proposal in https://github.com/golang/go/issues/45886#issuecomment-1218301564.
 type StdNetBind struct {
-	mu                sync.Mutex // protects all fields except as specified
-	ipv4              *net.UDPConn
-	ipv6              *net.UDPConn
-	ipv4PC            *ipv4.PacketConn // will be nil on non-Linux
-	ipv6PC            *ipv6.PacketConn // will be nil on non-Linux
-	ipv4TxOffload     bool
-	ipv4RxOffload     bool
-	ipv6TxOffload     bool
-	ipv6RxOffload     bool
-	ipv6SourceControl []byte // macOS source address and interface, set at Open
+	mu            sync.Mutex // protects all fields except as specified
+	ipv4          *net.UDPConn
+	ipv6          *net.UDPConn
+	ipv4PC        *ipv4.PacketConn // will be nil on non-Linux
+	ipv6PC        *ipv6.PacketConn // will be nil on non-Linux
+	ipv4TxOffload bool
+	ipv4RxOffload bool
+	ipv6TxOffload bool
+	ipv6RxOffload bool
+	ipv6Pin       ipv6Pin   // macOS source address and interface (see repinIPv6Source)
+	ipv6RepinAt   time.Time // last re-pin after a send error
 
 	// these two fields are not guarded by mu
 	udpAddrPool sync.Pool
@@ -184,7 +197,7 @@ again:
 		s.ipv4 = v4conn
 	}
 	if v6conn != nil {
-		s.ipv6SourceControl = bindPreferredIPv6Interface(v6conn)
+		s.ipv6Pin = bindPreferredIPv6Interface(v6conn)
 		s.ipv6TxOffload, s.ipv6RxOffload = supportsUDPOffload(v6conn)
 		if runtime.GOOS == "linux" || runtime.GOOS == "android" {
 			v6pc = ipv6.NewPacketConn(v6conn)
@@ -321,7 +334,7 @@ func (s *StdNetBind) Close() error {
 	s.ipv4RxOffload = false
 	s.ipv6TxOffload = false
 	s.ipv6RxOffload = false
-	s.ipv6SourceControl = nil
+	s.ipv6Pin = ipv6Pin{}
 	if err1 != nil {
 		return err1
 	}
@@ -355,7 +368,7 @@ func (s *StdNetBind) Send(bufs [][]byte, endpoint Endpoint) error {
 		is6 = true
 		offload = s.ipv6TxOffload
 	}
-	sourceControl := s.ipv6SourceControl
+	sourceControl := s.ipv6Pin.control
 	s.mu.Unlock()
 
 	if blackhole {
@@ -380,8 +393,9 @@ func (s *StdNetBind) Send(bufs [][]byte, endpoint Endpoint) error {
 	}
 	ua.Port = int(endpoint.(*StdNetEndpoint).Port())
 	var (
-		retried bool
-		err     error
+		retried  bool
+		repinned bool
+		err      error
 	)
 retry:
 	if offload {
@@ -400,20 +414,80 @@ retry:
 			goto retry
 		}
 	} else {
+	build:
 		for i := range bufs {
 			(*msgs)[i].Addr = ua
 			(*msgs)[i].Buffers[0] = bufs[i]
+			(*msgs)[i].OOB = (*msgs)[i].OOB[:0]
 			setSrcControl(&(*msgs)[i].OOB, endpoint.(*StdNetEndpoint))
 			if is6 && len(sourceControl) != 0 {
 				(*msgs)[i].OOB = append((*msgs)[i].OOB, sourceControl...)
 			}
 		}
 		err = s.send(conn, br, (*msgs)[:len(bufs)])
+		if err != nil && is6 && len(sourceControl) != 0 && !repinned && errPinnedSourceGone(err) {
+			// The pinned source left the interface between two network
+			// checks (macOS: no path update for a new address in the
+			// same /64). Pick the current one and send again, once.
+			repinned = true
+			if control, ok := s.repinAfterSendError(conn); ok {
+				sourceControl = control
+				goto build
+			}
+		}
 	}
 	if retried {
 		return ErrUDPGSODisabled{onLaddr: conn.LocalAddr().String(), RetryErr: err}
 	}
 	return err
+}
+
+// RefreshIPv6Source re-pins the IPv6 socket's source address (macOS) when
+// the pinned one is stale: gone from its interface, or not among announced,
+// this device's IPv6 P2P candidates, when announced holds any on that
+// interface (see repinIPv6Source). The pin is otherwise set only when the
+// socket opens, and the host reopens the sockets only for a real move: a new
+// address in the same /64, or the old one expiring, is not one. It reports
+// whether the pin changed; elsewhere it does nothing.
+func (s *StdNetBind) RefreshIPv6Source(announced []netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ipv6 == nil {
+		return false
+	}
+	pin, changed := repinIPv6Source(s.ipv6Pin, announced)
+	if changed {
+		s.ipv6Pin = pin
+	}
+	return changed
+}
+
+// repinAfterSendError re-pins after a send from the pinned source failed,
+// at most once per ipv6RepinEvery (a send error the pin does not explain,
+// no route at all, must not cost an interface read per packet). It returns
+// the control message to send with and whether to send again.
+func (s *StdNetBind) repinAfterSendError(conn *net.UDPConn) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ipv6 != conn || time.Since(s.ipv6RepinAt) < ipv6RepinEvery {
+		return nil, false
+	}
+	s.ipv6RepinAt = time.Now()
+	pin, changed := repinIPv6Source(s.ipv6Pin, nil)
+	if !changed {
+		return nil, false
+	}
+	s.ipv6Pin = pin
+	return pin.control, true
+}
+
+const ipv6RepinEvery = time.Second
+
+// errPinnedSourceGone reports whether a send error is what macOS returns
+// for an IPV6_PKTINFO source the host no longer has.
+func errPinnedSourceGone(err error) bool {
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH)
 }
 
 func (s *StdNetBind) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message) error {

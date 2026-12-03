@@ -298,3 +298,54 @@ func TestP2PE2EEstablishedPeerRejoinsNewRelay(t *testing.T) {
 		t.Fatalf("direct path was not re-established after the new relay")
 	}
 }
+
+// TestP2PE2EQuietDirectPathFallsBackToTheRelay: a direct path that went
+// quiet (the field's "direct, then lost") hands the peer's VPN address back
+// to the coordinator peer at once, so pings and traffic injected for it take
+// the relay instead of a removed peer, and the idle sweep queues the peer
+// to be punched again without waiting for traffic.
+func TestP2PE2EQuietDirectPathFallsBackToTheRelay(t *testing.T) {
+	a, b := newE2EPair(t, nil)
+	nonce := randomNonce(t)
+	a.client.HandleMessage(relayFor(b, e2eIDB, nonce))
+	b.client.HandleMessage(relayFor(a, e2eIDA, nonce))
+	waitDirect(t, a, b, 15*time.Second)
+
+	coordinator := a.dev.LookupPeer(a.client.serverPeerKey)
+	direct := a.dev.LookupPeer(b.pub)
+	if coordinator == nil || direct == nil || a.dev.allowedips.Lookup(b.ip) != direct {
+		t.Fatal("the direct path does not carry the peer's VPN address")
+	}
+
+	// The last handshake is older than p2pDirectStaleAfter.
+	direct.lastHandshakeNano.Store(time.Now().Add(-p2pDirectStaleAfter - time.Minute).UnixNano())
+	a.client.maintainPeers(time.Now())
+
+	if a.dev.LookupPeer(b.pub) != nil {
+		t.Fatal("the quiet direct peer is still installed")
+	}
+	if got := a.dev.allowedips.Lookup(b.ip); got != coordinator {
+		t.Fatalf("the peer's VPN address routes to %v, not the relay", got)
+	}
+	echo := make([]byte, 28)
+	echo[0], echo[8], echo[9] = 0x45, 64, 1
+	binary.BigEndian.PutUint16(echo[2:4], uint16(len(echo)))
+	copy(echo[12:16], a.ip)
+	copy(echo[16:20], b.ip)
+	echo[20] = 8 // ICMP echo request
+	if !a.dev.InjectOutbound(echo) {
+		t.Fatal("an echo for the peer found no running peer after the teardown")
+	}
+
+	d := a.client.Diagnostics()
+	var peer *P2PPeerDiagnostics
+	for i := range d.Peers {
+		if d.Peers[i].ID == e2eIDB {
+			peer = &d.Peers[i]
+		}
+	}
+	if peer == nil || peer.Path != "relay" || peer.State != "discovered" || !peer.Sweep ||
+		peer.LastPunch != "direct path went quiet" || d.StaleDirect != 1 {
+		t.Fatalf("diagnostics after the teardown: %+v stale=%d", peer, d.StaleDirect)
+	}
+}

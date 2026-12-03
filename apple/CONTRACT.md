@@ -131,9 +131,11 @@ traversal logic; the extension must not prevent any of it:
   request it yet.
 - Path changes (Wi-Fi ↔ Ethernet ↔ cellular): the extension forwards
   `NWPathMonitor` changes to the core as a request op `network.changed`
-  (docs/embed-core-contract.md §9), so the core reopens its sockets,
-  re-gathers candidates and re-punches immediately instead of waiting for a
-  timer.
+  (docs/embed-core-contract.md §9), so the core re-gathers candidates at
+  once instead of waiting for a timer, and on a real move reopens its
+  sockets and re-punches. Any other update re-checks the IPv6 socket's
+  pinned source address and re-pins it if it left the interface (a send
+  from a vanished source re-pins too).
 - `wt_request` status JSON keeps the per-peer path (direct / relay / tcp
   fallback) and NAT class fields the core reports, so the tray and console can
   show them.

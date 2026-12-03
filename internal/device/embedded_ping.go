@@ -30,6 +30,21 @@ type tunnelPings struct {
 	mu    sync.Mutex
 	conns map[uint16]*tunnelPingConn
 	next  uint16
+
+	// For the diagnostics: echoes handed to WireGuard, echoes it had no
+	// peer for, and replies taken off the TUN.
+	sent, unrouted, replies atomic.Uint64
+}
+
+// EmbeddedPingStats counts the core's own pings since embedded mode
+// started: echoes sent into WireGuard, echoes with no peer to take them,
+// and replies received. Zeros outside embedded mode.
+func EmbeddedPingStats() (sent, unrouted, replies uint64) {
+	h := embedded.Load()
+	if h == nil {
+		return 0, 0, 0
+	}
+	return h.pings.sent.Load(), h.pings.unrouted.Load(), h.pings.replies.Load()
 }
 
 // register reserves an identifier for c that no other open connection uses.
@@ -83,6 +98,7 @@ func (p *tunnelPings) take(pkt []byte) bool {
 	if c == nil || netip.AddrFrom4([4]byte(pkt[12:16])) != c.remote {
 		return false
 	}
+	p.replies.Add(1)
 	c.deliver(icmp)
 	return true
 }
@@ -189,8 +205,10 @@ func (c *tunnelPingConn) Write(b []byte) (int, error) {
 	icmp.SetChecksum(0)
 	icmp.SetChecksum(^checksum(icmp))
 	if !c.send(pkt) {
+		c.pings.unrouted.Add(1)
 		return 0, fmt.Errorf("no tunnel peer for %s", c.remote)
 	}
+	c.pings.sent.Add(1)
 	return len(b), nil
 }
 

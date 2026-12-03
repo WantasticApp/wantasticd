@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -326,7 +325,7 @@ func (e *engine) openLog(stateDir string) {
 		log.Printf("Core log file %s: %v", path, err)
 		return
 	}
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(logWriters(f))
 	if e.logFile != nil {
 		e.logFile.Close()
 	}

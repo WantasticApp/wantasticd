@@ -27,3 +27,25 @@ func (a *Agent) NetworkChanged() error {
 	}
 	return a.device.NetworkChanged()
 }
+
+// WokeFromSleep forwards the host's wake from a long sleep (Android Doze)
+// to the device: network.changed's checks plus keepalives and a new P2P
+// epoch; see device.Device.WokeFromSleep.
+func (a *Agent) WokeFromSleep() error {
+	if a.device == nil {
+		return nil
+	}
+	return a.device.WokeFromSleep()
+}
+
+// P2PDiagnostics returns the P2P client's state for the host's diagnostics
+// (nil when the tunnel is down); see device.Device.P2PDiagnostics.
+func (a *Agent) P2PDiagnostics() any {
+	if a == nil || a.device == nil {
+		return nil
+	}
+	if d := a.device.P2PDiagnostics(); d != nil {
+		return d
+	}
+	return nil
+}

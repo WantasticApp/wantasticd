@@ -129,6 +129,9 @@ type exitEngine struct {
 	disabledReason string    // set when the breaker disables the exit; surfaced via useStatus
 	allowedSet     bool      // 0.0.0.0/0 was given to a peer
 	offered        map[wgdevice.NoisePublicKey]bool
+	// prewarmed is the exit node P2P was last told to punch at each epoch
+	// start (syncPrewarmLocked).
+	prewarmed wgdevice.NoisePublicKey
 
 	// probe checks, once per activation, that the internet is reachable
 	// through the exit ("active" otherwise only means routes went in).
@@ -752,6 +755,7 @@ func (d *Device) UseExitNode(target string, wait time.Duration) (*ExitUse, error
 		e.lastTry = time.Time{}
 		e.phase = exitnode.PhaseOff
 	}
+	e.syncPrewarmLocked()
 	e.saveLocked()
 	e.mu.Unlock()
 	log.Printf("[EXIT] Exit node set to %s (%s)", ip, orUnknown(d.getPeerHostname(hex.EncodeToString(dp.PublicKey[:]))))
@@ -843,11 +847,32 @@ func (d *Device) ClearExitNode() error {
 	e.tickPanics = 0
 	e.phase = exitnode.PhaseOff
 	e.reason = ""
+	e.syncPrewarmLocked()
 	e.saveLocked()
 	if had != "" {
 		log.Printf("[EXIT] Stopped using exit node %s; normal routing restored", had)
 	}
 	return nil
+}
+
+// syncPrewarmLocked names the selected exit node to P2P, which punches it
+// at the start of every network epoch (after a move, a wake from sleep),
+// before the exit's traffic asks for it. e.mu must be held; P2P never takes
+// it.
+func (e *exitEngine) syncPrewarmLocked() {
+	if e.useKey == e.prewarmed || e.d.device == nil {
+		return
+	}
+	client := e.d.device.GetP2PClient()
+	if client == nil {
+		return
+	}
+	if e.useKey.IsZero() {
+		client.SetPrewarmPeers(nil)
+	} else {
+		client.SetPrewarmPeers([]wgdevice.NoisePublicKey{e.useKey})
+	}
+	e.prewarmed = e.useKey
 }
 
 func (e *exitEngine) releaseLocked() {
@@ -928,6 +953,7 @@ func (e *exitEngine) setPhaseLocked(p exitnode.ClientPhase, reason string) {
 func (e *exitEngine) reconcileClient(now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	defer e.syncPrewarmLocked()
 	if e.st.Use == "" {
 		if len(e.st.Routes) > 0 {
 			e.deactivateLocked("not in use")

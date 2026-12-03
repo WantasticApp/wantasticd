@@ -34,6 +34,7 @@ let wireCases: [WireCase] = [
     WireCase(request: .accountsUse(id: "b"), keys: ["id"]),
     WireCase(request: .accountsRemove(id: "b"), keys: ["id"]),
     WireCase(request: .accountsRename(id: "b", name: "Office"), keys: ["id", "name"]),
+    WireCase(request: .diagnostics, keys: []),
 ]
 
 @Test func everyOpHasAWireCase() {

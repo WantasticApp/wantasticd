@@ -205,12 +205,16 @@ private let exitNodeOn = contractExample.replacingOccurrences(of: #""default_rou
         #expect(await eventually { source.isStarted })
 
         let changed: @Sendable () -> Int = {
-            engine.state.withLockUnchecked { $0.requests.filter { $0 == TunnelSession.networkChangedRequest }.count }
+            engine.state.withLockUnchecked { $0.requests.filter { $0.contains(#""op":"network.changed""#) }.count }
         }
         source.push(NetworkPathSnapshot(satisfied: true, interfaces: ["en0:wifi"]))
         source.push(NetworkPathSnapshot(satisfied: true, interfaces: ["en7:wiredEthernet"]))
         source.push(NetworkPathSnapshot(satisfied: true, interfaces: ["en7:wiredEthernet", "en0:wifi"]))
         #expect(await eventually { changed() == 1 })
+        // The reason says what moved.
+        let sent = engine.state.withLockUnchecked { $0.requests.last { $0.contains("network.changed") } } ?? ""
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: String])
+        #expect(object["reason"] == "interfaces en0:wifi -> en7:wiredEthernet,en0:wifi")
 
         await session.stop()
         #expect(source.isCancelled)
@@ -232,7 +236,7 @@ private let exitNodeOn = contractExample.replacingOccurrences(of: #""default_rou
         try await session.start(config: "{}", stateDir: "/tmp", applier: RecordingApplier())
         #expect(await eventually { source.isStarted && source.starts == 2 })
         let changed: @Sendable () -> Int = {
-            engine.state.withLockUnchecked { $0.requests.filter { $0 == TunnelSession.networkChangedRequest }.count }
+            engine.state.withLockUnchecked { $0.requests.filter { $0.contains(#""op":"network.changed""#) }.count }
         }
         source.push(NetworkPathSnapshot(satisfied: true, interfaces: ["en0:wifi"]))
         source.push(NetworkPathSnapshot(satisfied: true, interfaces: ["en7:wiredEthernet"]))

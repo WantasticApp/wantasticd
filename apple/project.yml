@@ -88,6 +88,12 @@ targets:
         # (docs/app-store/checklist.md section 6): App Store Connect then
         # asks for no manual compliance answer per build.
         ITSAppUsesNonExemptEncryption: true
+        # Local network privacy (macOS 15 and later) asks before Wantastic
+        # reaches devices on this network, with this text. Denied, two
+        # devices on the same LAN never punch directly and UPnP/NAT-PMP never
+        # reach the router. RUNNING.md, "Local network access", shows how to
+        # check.
+        NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
     entitlements:
       path: App/Wantastic.entitlements
       properties:
@@ -130,6 +136,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        # The same local network privacy text as the app (the punches and the
+        # port mapping run here, in the extension).
+        NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnel

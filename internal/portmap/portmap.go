@@ -1,6 +1,6 @@
 // Package portmap asks the local router to forward a UDP port to this host,
-// like Tailscale's port mapper: NAT-PMP first (Linux gateways), then UPnP
-// IGD. A mapped public address lets peers reach this device directly even
+// like Tailscale's port mapper: NAT-PMP first (the default gateway is read
+// from the routing table on Linux and macOS), then UPnP IGD. A mapped public address lets peers reach this device directly even
 // when hole punching alone fails. Collections stay passive: it only talks to
 // the local gateway.
 package portmap

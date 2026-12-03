@@ -54,6 +54,10 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     private let pingResultView = TrayRowView()
     private let moreRoot = NSMenuItem()
     private let quit = NSMenuItem()
+    private let statsSeparator = NSMenuItem.separator()
+    private let controlsSeparator = NSMenuItem.separator()
+    private let peersSeparator = NSMenuItem.separator()
+    private let moreSeparator = NSMenuItem.separator()
 
     // Exit node submenu: "Don't use an exit node", then the candidates.
     private let exitMenu = NSMenu()
@@ -93,6 +97,9 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     private let detailsView = TrayRowView()
     private let serverCopy = NSMenuItem()
     private let keyCopy = NSMenuItem()
+    private let diagCopy = NSMenuItem()
+    private var copyingDiagnostics = false
+    private let firewallNotice = NSMenuItem()
     private let version = NSMenuItem()
 
     // Live state.
@@ -151,7 +158,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         toggleView.style = .hero
         native(exitRoot, s("exit.off"), tip: s("exit.root.tooltip"), in: menu)
         exitRoot.submenu = exitMenu
-        menu.addItem(.separator())
+        menu.addItem(statsSeparator)
         row(address, addressView, s("addr.empty"), tip: s("address.tooltip"), in: menu, action: #selector(copyAddress))
         addressView.style = .address
         row(latencyItem, latencyView, s("latency.empty"), tip: s("latency.tooltip"), in: menu)
@@ -160,15 +167,20 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         row(traffic, trafficView, s("traffic.empty"), tip: s("traffic.tooltip"), in: menu)
         trafficView.style = .traffic
         traffic.isEnabled = false
-        // Not signed in: a QR code to scan with a phone and a link that opens
-        // the same page here.
-        row(loginQR, loginQRView, s("login.qr"), tip: s("login.qr.tooltip"), in: menu, action: #selector(openLogin))
+        // Not signed in: a card with a QR code to scan with a phone, then the
+        // link that opens the same page here as the row's action. The card
+        // is not an action itself: no highlight, no tooltip.
+        row(loginQR, loginQRView, s("login.card.title"), tip: "", in: menu)
+        loginQRView.style = .signIn
+        loginQRView.statusText = s("login.card.subtitle")
+        loginQR.isEnabled = false
         loginQR.isHidden = true
         native(login, s("login.browser"), tip: s("login.browser.tooltip"), in: menu, action: #selector(openLogin))
+        rootSymbol(login, "arrow.up.right.square")
         login.isHidden = true
 
         // Controls: exit-node sharing and local access, as switches.
-        menu.addItem(.separator())
+        menu.addItem(controlsSeparator)
         row(offer, offerView, s("exit.offer.title"), tip: "", in: menu, action: #selector(toggleOffer))
         offerView.isSwitch = true
         offerView.leadingSymbol = "rectangle.portrait.and.arrow.right"
@@ -180,7 +192,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         rootSymbol(accountRoot, "person.crop.circle")
 
         // Peers and their latency.
-        menu.addItem(.separator())
+        menu.addItem(peersSeparator)
         native(peersRoot, s("peers.empty"), tip: s("peers.tooltip"), in: menu)
         peersRoot.submenu = peersMenu
         rootSymbol(peersRoot, "person.2")
@@ -193,7 +205,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         pingResult.isEnabled = false
 
         // More: service details and shortcuts.
-        menu.addItem(.separator())
+        menu.addItem(moreSeparator)
         native(moreRoot, s("more"), tip: s("more.tooltip"), in: menu)
         moreRoot.submenu = moreMenu
         rootSymbol(moreRoot, "ellipsis.circle")
@@ -243,6 +255,15 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         native(keyCopy, "", tip: "", in: moreMenu, action: #selector(copyValue(_:)))
         setCopy(serverCopy, s("copy.server"), "")
         setCopy(keyCopy, s("copy.pubkey"), "")
+        // Support data from inside the extension, whose log the user cannot
+        // reach: the core's last log lines and per-peer P2P state.
+        native(diagCopy, s("diag.copy"), tip: s("diag.copy.tooltip"), in: moreMenu,
+               action: #selector(copyDiagnostics))
+        // Shown while the firewall's stealth mode is on (refreshed when the
+        // menu opens): pings to this Mac then get no reply.
+        native(firewallNotice, s("firewall.stealth"), tip: s("firewall.stealth.tooltip"), in: moreMenu)
+        firewallNotice.isEnabled = false
+        firewallNotice.isHidden = true
         native(NSMenuItem(), s("console"), tip: s("console.tooltip", Self.consoleURL), in: moreMenu,
                action: #selector(openConsole))
         // "Show service log" has no file to open in the sandbox; the Go tray
@@ -396,16 +417,11 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         setCopy(keyCopy, s("copy.pubkey"), st?.pubKey ?? "")
 
         loginURL = v.loginURL
-        setHidden(login, v.loginURL.isEmpty)
-        if v.loginURL.isEmpty {
-            setHidden(loginQR, true)
-        } else if v.loginURL != loginQRFor {
+        if !v.loginURL.isEmpty && v.loginURL != loginQRFor, let image = loginQRImage(v.loginURL) {
             loginQRFor = v.loginURL
-            if let image = loginQRImage(v.loginURL) {
-                loginQRView.image = image
-                setHidden(loginQR, false)
-            }
+            loginQRView.image = image
         }
+        applyRootRows(v)
 
         // While the extension runs (or starts) the switch is Disconnect, even
         // when the core does not answer: a coreless or wedged tunnel must
@@ -413,7 +429,9 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         let toggleTitle = vpnRunning ? s("toggle.disconnect") : v.toggleTitle
         toggleView.text = toggling.isEmpty ? (tunnelAction.isEmpty ? toggleTitle : tunnelAction) : toggling
         toggleView.checked = tunnelUp(v.state) || vpnRunning
-        setEnabled(toggle, v.toggleEnabled || vpnRunning || controller.loadError != nil)
+        // Signed out there is nothing to connect: the card is only a header.
+        toggleView.showsToggle = trayHeaderShowsToggle(v)
+        setEnabled(toggle, toggleView.showsToggle && (v.toggleEnabled || vpnRunning || controller.loadError != nil))
         setTitle(peersRoot, v.peersTitle)
         setEnabled(ping, tunnelUp(v.state) && !manualQueued)
 
@@ -445,6 +463,30 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         var ver = s("version", appVersion)
         if let st, !st.version.isEmpty, st.version != appVersion { ver += s("version.service", st.version) }
         setTitle(version, ver)
+    }
+
+    /// Shows the root rows v calls for (trayRootRows) and hides the rest.
+    /// Signed out, an Arabic menu runs right to left; signed in it keeps its
+    /// left-to-right layout.
+    private func applyRootRows(_ v: TrayView) {
+        let shown = Set(trayRootRows(v))
+        let items: [(TrayRootRow, NSMenuItem)] = [
+            (.header, toggle), (.exitNode, exitRoot), (.statsSeparator, statsSeparator), (.address, address),
+            (.latency, latencyItem), (.traffic, traffic), (.signInCard, loginQR), (.loginBrowser, login),
+            (.controlsSeparator, controlsSeparator), (.exitOffer, offer), (.localNetwork, local),
+            (.account, accountRoot), (.peersSeparator, peersSeparator), (.peers, peersRoot), (.ping, ping),
+            (.pingResult, pingResult), (.moreSeparator, moreSeparator), (.more, moreRoot), (.quit, quit),
+        ]
+        for (r, item) in items {
+            // The card shows once its QR code is drawn.
+            let ready = r != .signInCard || loginQRView.image != nil
+            setHidden(item, !(shown.contains(r) && ready))
+        }
+        let rtl = traySignedOut(v) && s.language == "ar"
+        let direction: NSUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+        if menu.userInterfaceLayoutDirection != direction { menu.userInterfaceLayoutDirection = direction }
+        toggleView.rightToLeft = rtl
+        loginQRView.rightToLeft = rtl
     }
 
     /// The extension is running or starting, whatever the core reports.
@@ -887,6 +929,36 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         if let value = sender.representedObject as? String, !value.isEmpty { copy(value) }
     }
 
+    /// Copies the core's diagnostics. With the tunnel down or the core not
+    /// answering, it copies what the app knows instead, so a report is never
+    /// empty.
+    @objc private func copyDiagnostics() {
+        guard !copyingDiagnostics else { return }
+        copyingDiagnostics = true
+        setTitle(diagCopy, s("diag.collecting"))
+        setEnabled(diagCopy, false)
+        Task {
+            let text: String
+            do {
+                text = try await controller.diagnostics()
+            } catch {
+                text = trayDiagnosticsFallback(appVersion: appVersion, tunnel: "\(controller.tunnelStatus)",
+                                               error: error.localizedDescription)
+            }
+            copyingDiagnostics = false
+            setTitle(diagCopy, s("diag.copy"))
+            setEnabled(diagCopy, true)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            if pb.setString(text, forType: .string) {
+                notice.set("✓ " + s("diag.done"))
+            } else {
+                notice.set("⚠ " + s("copy.failed", "pasteboard"))
+            }
+            render()
+        }
+    }
+
     private func copy(_ text: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -948,6 +1020,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
             // While the menu is open it pings on its own and polls every
             // second, so what it shows is live from the moment it opens.
             controller.isMenuOpen = true
+            setHidden(firewallNotice, FirewallStealth.isOn() != true)
             render()
             startLivePing()
         } else if opened === exitMenu || opened === accountMenu {

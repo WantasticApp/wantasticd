@@ -5,7 +5,9 @@ package conn
 import (
 	"context"
 	"net"
+	"net/netip"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -117,18 +119,18 @@ func parsePreferredIPv6Interface(table string, usable func(string) bool) string 
 	return ""
 }
 
-func bindPreferredIPv6Interface(udp *net.UDPConn) []byte {
+func bindPreferredIPv6Interface(udp *net.UDPConn) ipv6Pin {
 	name := PreferredIPv6Interface()
 	if name == "" {
-		return nil
+		return ipv6Pin{}
 	}
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
-		return nil
+		return ipv6Pin{}
 	}
 	raw, err := udp.SyscallConn()
 	if err != nil {
-		return nil
+		return ipv6Pin{}
 	}
 	// The IPv6 socket stays bound to its UDP port; this only selects the
 	// working interface for outbound packets and inbound replies.
@@ -136,21 +138,98 @@ func bindPreferredIPv6Interface(udp *net.UDPConn) []byte {
 		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF, iface.Index)
 	})
 	// IPV6_BOUND_IF selects an egress interface, but macOS may still pick a
-	// temporary source address that the remote network cannot return to.
-	// Select a source that we also announce as a direct P2P candidate. Keep
-	// the listener on [::] so it can receive packets for other local addresses.
+	// temporary source address that the remote network cannot return to
+	// (docs/p2p-davidmac-2026-11-28.md: only a concrete IPV6_PKTINFO source
+	// made the pair work). Select a source that we also announce as a direct
+	// P2P candidate. Keep the listener on [::] so it can receive packets for
+	// other local addresses.
+	pin, _ := repinIPv6Source(ipv6Pin{ifIndex: iface.Index}, nil)
+	return pin
+}
+
+// ipv6InterfaceAddrs lists the addresses on the interface with this index;
+// replaced by tests (this Mac may have no global IPv6).
+var ipv6InterfaceAddrs = func(index int) ([]net.IP, error) {
+	iface, err := net.InterfaceByIndex(index)
+	if err != nil {
+		return nil, err
+	}
 	addrs, err := iface.Addrs()
 	if err != nil {
-		return nil
+		return nil, err
 	}
+	ips := make([]net.IP, 0, len(addrs))
 	for _, addr := range addrs {
-		ipnet, ok := addr.(*net.IPNet)
-		if !ok || !isPublicIPv6Source(ipnet.IP) {
-			continue
+		if ipnet, ok := addr.(*net.IPNet); ok {
+			ips = append(ips, ipnet.IP)
 		}
-		return (&ipv6.ControlMessage{Src: ipnet.IP, IfIndex: iface.Index}).Marshal()
 	}
-	return nil
+	return ips, nil
+}
+
+// repinIPv6Source checks the pinned source against the interface it is
+// pinned on, and picks another one when it is stale: gone from the
+// interface (its lifetime ended, DHCPv6 or SLAAC replaced it, the interface
+// bounced), or, when announced (this device's IPv6 P2P candidates) holds
+// any, no longer one of them. Peers punch towards the announced addresses,
+// and a stateful firewall in front of a peer drops replies from another
+// source. A still-valid source is kept: switching it would move every
+// direct path's 5-tuple for nothing. The new source is the first announced
+// address on the interface, else its first public address; none leaves the
+// choice to the kernel (no IPV6_PKTINFO). It reports whether the pin
+// changed. A socket that was never pinned to an interface (no IPv6 default
+// route at open) is left alone: a move reopens it.
+func repinIPv6Source(pin ipv6Pin, announced []netip.Addr) (ipv6Pin, bool) {
+	if pin.ifIndex == 0 {
+		return pin, false
+	}
+	ips, err := ipv6InterfaceAddrs(pin.ifIndex)
+	if err != nil {
+		ips = nil // the interface is gone: unpin
+	}
+	var public []net.IP
+	for _, ip := range ips {
+		if isPublicIPv6Source(ip) {
+			public = append(public, ip)
+		}
+	}
+	isAnnounced := func(ip net.IP) bool {
+		a, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			return false
+		}
+		return slices.Contains(announced, a.Unmap())
+	}
+	anyAnnounced := false
+	for _, ip := range public {
+		if isAnnounced(ip) {
+			anyAnnounced = true
+			break
+		}
+	}
+	if pin.src != nil {
+		for _, ip := range public {
+			if ip.Equal(pin.src) && (!anyAnnounced || isAnnounced(ip)) {
+				return pin, false
+			}
+		}
+	}
+	var src net.IP
+	for _, ip := range public {
+		if !anyAnnounced || isAnnounced(ip) {
+			src = ip
+			break
+		}
+	}
+	if src == nil && pin.src == nil && pin.control == nil {
+		return pin, false
+	}
+	next := ipv6Pin{ifIndex: pin.ifIndex}
+	if src != nil {
+		next.src = append(net.IP(nil), src.To16()...)
+		next.control = (&ipv6.ControlMessage{Src: next.src, IfIndex: pin.ifIndex}).Marshal()
+	}
+	return next, true
 }
 
 func isPublicIPv6Source(ip net.IP) bool {

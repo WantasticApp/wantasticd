@@ -17,6 +17,9 @@ public enum ProviderOp: String, Codable, Sendable, CaseIterable {
     case accountsUse = "accounts.use"
     case accountsRemove = "accounts.remove"
     case accountsRename = "accounts.rename"
+    /// Support data: the core's last log lines and per-peer P2P state, no
+    /// private keys (docs/embed-core-contract.md, core ops).
+    case diagnostics
 }
 
 /// One request: `{"op": "<op>", ...args}`. Arguments an op does not take
@@ -69,6 +72,7 @@ public struct ProviderRequest: Codable, Equatable, Sendable {
     public static let exitStatus = ProviderRequest(op: .exitStatus)
     public static let exitComeback = ProviderRequest(op: .exitComeback)
     public static let accounts = ProviderRequest(op: .accounts)
+    public static let diagnostics = ProviderRequest(op: .diagnostics)
 
     public static func exitOffer(_ enabled: Bool) -> ProviderRequest {
         ProviderRequest(op: .exitOffer, enabled: enabled)

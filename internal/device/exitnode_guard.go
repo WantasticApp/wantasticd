@@ -104,8 +104,17 @@ func (g *exitGuard) exitBound(pkt []byte) bool {
 	return true
 }
 
-// forwardable reports whether a packet written toward the host may pass.
+// forwardable reports whether a packet written toward the host may pass;
+// now is the time in Unix seconds.
 func (g *exitGuard) forwardable(pkt []byte, now int64) bool {
+	return g.forwardableAt(pkt, &now)
+}
+
+// forwardableAt is forwardable with the clock read only when needed: *now
+// is the time in Unix seconds, or 0 until an internet-bound packet asks for
+// it (then it is filled in). Tenant, LAN and own-address packets, nearly
+// all of them, never read the clock.
+func (g *exitGuard) forwardableAt(pkt []byte, nowp *int64) bool {
 	src, dst, ok := exitnode.PacketAddrs(pkt)
 	if !ok {
 		return true
@@ -121,6 +130,10 @@ func (g *exitGuard) forwardable(pkt []byte, now int64) bool {
 			}
 		}
 	}
+	if *nowp == 0 {
+		*nowp = time.Now().Unix()
+	}
+	now := *nowp
 	if !g.allow.Load() {
 		g.dropped.Add(1)
 		if last := g.lastDrop.Load(); now-last >= 30 && g.lastDrop.CompareAndSwap(last, now) {
@@ -187,7 +200,7 @@ type exitGuardTUN struct {
 }
 
 func (t *exitGuardTUN) Write(bufs [][]byte, offset int) (int, error) {
-	now := time.Now().Unix()
+	var now int64 // read once, and only for internet-bound packets
 	ux := t.guard.ux.Load()
 	ux6 := t.guard.ux6.Load()
 	lan := t.guard.lanUX.Load()
@@ -205,11 +218,11 @@ func (t *exitGuardTUN) Write(bufs [][]byte, offset int) (int, error) {
 		} else if !pass && forwarder != nil && t.guard.exitBound(b[offset:]) {
 			// The userspace exit carries it (or the guard refuses it); the
 			// OS has no NAT to do anything useful with it.
-			if t.guard.forwardable(b[offset:], now) {
+			if t.guard.forwardableAt(b[offset:], &now) {
 				forwarder.inject(b[offset:])
 			}
 		} else if !pass {
-			pass = t.guard.forwardable(b[offset:], now)
+			pass = t.guard.forwardableAt(b[offset:], &now)
 		}
 		if pass {
 			if filtered {

@@ -98,6 +98,48 @@ shows `true`.
 4. If macOS asks whether Wantastic may access data from other apps (the
    App Group container), allow it.
 
+### Local network access
+
+On macOS 15 and later, local network privacy blocks traffic to devices on
+the Mac's own network until the user allows it. Wantastic needs it for
+direct (P2P) connections to devices on the same LAN and for asking the
+router to open a port (NAT-PMP, UPnP). The text of the request is
+`NSLocalNetworkUsageDescription` in both Info.plists (`project.yml`).
+
+To check:
+
+1. `plutil -p /Applications/Wantastic.app/Contents/Info.plist | grep NSLocalNetworkUsageDescription`
+   (and the same for `Contents/PlugIns/WantasticTunnel.appex/Contents/Info.plist`)
+   prints the text.
+2. Connect, with another Wantastic device on the same LAN. The first
+   same-LAN punch or router port-mapping request makes macOS ask
+   **"Wantastic" would like to find and connect to devices on your local
+   network**; choose Allow. Nothing is asked at install, only at the first
+   local network access.
+3. System Settings › Privacy & Security › Local Network lists **Wantastic**
+   with its switch on. If it is off, turn it on and choose Disconnect and
+   Connect again.
+4. More › Copy diagnostics: the same-LAN peer shows `"path": "direct"`
+   with a LAN endpoint (for example `192.168.1.x:port`), and the log has
+   `Router port mapping:` when the router supports NAT-PMP or UPnP.
+
+### Firewall stealth mode
+
+More shows **Firewall stealth mode is on: pings to this Mac get no reply**
+when the macOS firewall's stealth mode is on (System Settings
+› Network › Firewall › Options). Pings from other devices then time out
+while connections still work. The app only reads the state, in the
+sandbox, and shows the notice only on a reliable signal:
+`/Library/Preferences/com.apple.alf.plist` (`globalstate` and
+`stealthenabled`), which exists up to macOS 14. On macOS 15 and later that
+file is gone and the notice stays hidden. The `net.inet.tcp.blackhole` and
+`net.inet.udp.blackhole` sysctls are not used: they can be set without
+stealth mode, so they would show a wrong notice. `socketfilterfw` is not run
+either: from the sandbox it reports the firewall as off. To check stealth
+mode by hand, run
+`/usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode` in
+Terminal.
+
 To start over: quit the app, remove "Wantastic" in System Settings › VPN,
 and remove the App Group container
 `~/Library/Group Containers/group.app.wantastic.mac` (it holds the account

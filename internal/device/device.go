@@ -48,9 +48,16 @@ type Device struct {
 	connectedAt time.Time
 	stopCh      chan struct{}
 
-	// Router port mapping for direct P2P (see startPortMapping).
+	// Router port mapping for direct P2P (see startPortMapping). portMapGen
+	// numbers the mappers, so a stopped one's last report (its mapping
+	// gone) cannot clear the candidate of the one that replaced it.
 	portMapCancel context.CancelFunc
 	portMapDone   chan struct{}
+	portMapGen    uint64
+
+	// boundNetwork is the host network (sockprotect.Network, Android's
+	// net_handle) the WireGuard sockets were last opened on.
+	boundNetwork atomic.Int64
 
 	tunName     string
 	addedRoutes []string
@@ -171,6 +178,9 @@ func (d *Device) Start() error {
 	wd.SetPunchHandler(d.handlePunch)
 	wd.SetTUNControlHandler(d.handleTUNControl)
 	wd.SetAddPeerRouteHandler(d.addPeerRoute)
+	// The tunnel's own addresses are never P2P candidates (an exact match:
+	// the hub's routes also hold other sites' Local Access LANs).
+	wd.SetOwnAddresses(d.config.Interface.Addresses)
 	// Readers (status, WUSP) take mu; an account switch restarts the
 	// device while they run.
 	d.mu.Lock()
@@ -187,6 +197,7 @@ func (d *Device) Start() error {
 		d.abortStart()
 		return fmt.Errorf("device up: %w", err)
 	}
+	d.boundNetwork.Store(sockprotect.Network())
 
 	// Host routes and firewall rules only exist for a system TUN. On the
 	// userspace netstack the stack's own default route already sends every
@@ -383,6 +394,18 @@ func (d *Device) abortStart() {
 // advertises the public address as a direct-connection candidate, so peers
 // can reach this device even where hole punching alone fails.
 func (d *Device) startPortMapping(wd *wgdevice.Device) {
+	d.startPortMappingAt(wd, 0, false)
+}
+
+// newPortMapper builds the router port mapper; replaced by tests.
+var newPortMapper = func(port uint16, onChange func(netip.AddrPort)) interface{ Run(context.Context) } {
+	return portmap.New(port, onChange)
+}
+
+// startPortMappingAt is startPortMapping that, when checkGen is set, starts
+// nothing unless portMapGen is still gen: a later restart or Stop owns the
+// mapping by then.
+func (d *Device) startPortMappingAt(wd *wgdevice.Device, gen uint64, checkGen bool) {
 	if d.config.DisablePortMapping {
 		return
 	}
@@ -394,9 +417,26 @@ func (d *Device) startPortMapping(wd *wgdevice.Device) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	d.mu.Lock()
+	if !d.running || (checkGen && d.portMapGen != gen) {
+		// Stopped meanwhile (a restart racing Stop): nothing would stop
+		// it. Or another restart replaced this one.
+		d.mu.Unlock()
+		cancel()
+		return
+	}
+	d.portMapGen++
+	gen = d.portMapGen
 	d.portMapCancel, d.portMapDone = cancel, done
 	d.mu.Unlock()
-	mapper := portmap.New(port, func(external netip.AddrPort) {
+	mapper := newPortMapper(port, func(external netip.AddrPort) {
+		// Held across SetExtraCandidates (it takes only the P2P client's
+		// lock), so a restart cannot clear the candidate between the check
+		// and the update.
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		if d.portMapGen != gen {
+			return // a stopped mapper; its successor owns the candidate
+		}
 		if !external.IsValid() {
 			client.SetExtraCandidates(nil)
 			return
@@ -412,18 +452,72 @@ func (d *Device) startPortMapping(wd *wgdevice.Device) {
 // stopPortMapping removes the router mapping, waiting briefly so it is gone
 // before the process exits.
 func (d *Device) stopPortMapping() {
+	if done, _ := d.cancelPortMapping(); done != nil {
+		select {
+		case <-done:
+		case <-time.After(4 * time.Second):
+		}
+	}
+}
+
+// cancelPortMapping stops the mapper without waiting for it to release its
+// mapping, and returns the channel closed once the last mapper started has
+// released it (nil if none ever ran; already closed if it finished) and the
+// generation that now owns the mapping. The channel stays recorded after the
+// cancel, so a second restart before the first one started a mapper waits
+// for the same release. From here on the stopped mapper's reports are
+// ignored.
+func (d *Device) cancelPortMapping() (<-chan struct{}, uint64) {
 	d.mu.Lock()
 	cancel, done := d.portMapCancel, d.portMapDone
-	d.portMapCancel, d.portMapDone = nil, nil
+	d.portMapCancel = nil
+	d.portMapGen++
+	gen := d.portMapGen
 	d.mu.Unlock()
-	if cancel == nil {
+	if cancel != nil {
+		cancel()
+	}
+	return done, gen
+}
+
+// portMapReleaseWait bounds how long a restart waits for the old mapper's
+// release before mapping again.
+var portMapReleaseWait = time.Second
+
+// restartPortMapping maps the current WireGuard port again after the host
+// moved to another network: the old mapping's public address is no longer a
+// candidate, and the new router may map the port, or the port itself
+// changed when the sockets reopened.
+//
+// The new mapper starts once the old one has released its mapping, or after
+// portMapReleaseWait, from a goroutine (network.changed does not wait). On
+// the commonest move, Wi-Fi to Ethernet behind the same router, the gateway
+// and the internal port are the same, and the old release (NAT-PMP lifetime
+// 0, or UPnP DeletePortMapping of the same external port) sent after the new
+// map request would delete the new mapping, while the new mapper went on
+// announcing it until its renewal about an hour later. A release to a
+// router that answers takes milliseconds; one that has not ended within the
+// wait is talking to a router that is gone (the old network), which cannot
+// delete anything on the new one. A later restart or Stop in the meantime
+// owns the mapping, and this one starts nothing.
+func (d *Device) restartPortMapping(wd *wgdevice.Device) {
+	done, gen := d.cancelPortMapping()
+	if client := wd.GetP2PClient(); client != nil {
+		client.SetExtraCandidates(nil)
+	}
+	if done == nil {
+		d.startPortMappingAt(wd, gen, true)
 		return
 	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(4 * time.Second):
-	}
+	go func() {
+		timer := time.NewTimer(portMapReleaseWait)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+		d.startPortMappingAt(wd, gen, true)
+	}()
 }
 
 func (d *Device) applyConfig() error {

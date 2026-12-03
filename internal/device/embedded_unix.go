@@ -173,6 +173,10 @@ type embeddedTUN struct {
 }
 
 func (t *embeddedTUN) Write(bufs [][]byte, offset int) (int, error) {
+	// No ping waits for a reply (nearly always): nothing to take.
+	if t.pings.n.Load() == 0 {
+		return t.exitGuardTUN.Write(bufs, offset)
+	}
 	keep := bufs[:0:0]
 	taken := false
 	for i, b := range bufs {

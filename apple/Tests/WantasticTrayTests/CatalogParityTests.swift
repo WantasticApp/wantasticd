@@ -73,10 +73,48 @@ private func goCatalog() throws -> [String: [String: String]] {
         for (key, text) in goStrings {
             #expect(swift[key] == text, "\(lang) \(key)")
         }
-        // Keys only the port has: the extension-specific rows and the data
-        // declaration window.
-        #expect(Set(swift.keys).subtracting(goStrings.keys) == Set(["details.allow.vpn", "exit.connect.first"] + consentKeys),
+        // Keys only the port has: the extension-specific rows, the signed-out
+        // sign-in card and the data declaration window.
+        #expect(Set(swift.keys).subtracting(goStrings.keys)
+                    == Set(["details.allow.vpn", "exit.connect.first"] + signInCardKeys + consentKeys + diagnosticsKeys
+                           + firewallKeys),
                 "language \(lang)")
+    }
+}
+
+/// More → Copy diagnostics (the Go tray has a log file to open instead).
+private let diagnosticsKeys = ["diag.copy", "diag.copy.tooltip", "diag.collecting", "diag.done"]
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func diagnosticsAreTranslated(_ lang: String) {
+    for key in diagnosticsKeys {
+        let text = trayCatalog[lang]?[key] ?? ""
+        #expect(!text.isEmpty, "\(lang) \(key)")
+        #expect(lang == "en" || text != trayCatalog["en"]?[key], "\(lang) \(key) is untranslated")
+    }
+}
+
+/// More → the firewall stealth-mode notice (macOS app only).
+private let firewallKeys = ["firewall.stealth", "firewall.stealth.tooltip"]
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func firewallNoticeIsTranslated(_ lang: String) {
+    for key in firewallKeys {
+        let text = trayCatalog[lang]?[key] ?? ""
+        #expect(!text.isEmpty, "\(lang) \(key)")
+        #expect(lang == "en" || text != trayCatalog["en"]?[key], "\(lang) \(key) is untranslated")
+    }
+}
+
+/// The signed-out menu's sign-in card (the Go tray has none).
+private let signInCardKeys = ["login.card.title", "login.card.subtitle"]
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func signInCardIsTranslated(_ lang: String) {
+    for key in signInCardKeys {
+        let text = trayCatalog[lang]?[key] ?? ""
+        #expect(!text.isEmpty, "\(lang) \(key)")
+        #expect(lang == "en" || text != trayCatalog["en"]?[key], "\(lang) \(key) is untranslated")
     }
 }
 

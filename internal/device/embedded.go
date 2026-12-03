@@ -234,14 +234,36 @@ var networkChangeMu sync.Mutex
 
 // NetworkChanged reacts to a change of the host's network path (the request
 // op "network.changed", sent by the macOS extension from NWPathMonitor and by
-// the Android service from ConnectivityManager):
-// the WireGuard sockets are opened again, so the IPv6 socket follows the new
-// uplink (on macOS it is pinned to an interface and a source address), and
-// the hub link goes back to UDP (a TCP fallback chosen on the old path
-// would otherwise hold until its next UDP probe, minutes away); every peer
-// with a session gets a keepalive, so the hub learns the new address now;
-// and P2P gathers and registers its candidates and punches again without
-// waiting for a timer.
+// the Android service from ConnectivityManager). P2P always gathers and
+// registers its candidates and clears its retry backoff at once. Only when
+// the host really moved to another network does it also:
+//   - reopen the WireGuard sockets, so the IPv6 socket follows the new
+//     uplink (on macOS it is pinned to an interface and a source address)
+//     and the hub link goes back to UDP (a TCP fallback chosen on the old
+//     path would otherwise hold until its next UDP probe, minutes away);
+//   - send every peer with a session a keepalive, so the hub learns the new
+//     address now;
+//   - map the WireGuard port on the new router (restartPortMapping);
+//   - and return direct paths to the relay and punch them again
+//     (P2PClient.NetworkChanged).
+//
+// Why the order: the host reports far more path updates than moves (macOS
+// on every interface flag or temporary IPv6 address, Android on every
+// net_handle callback, the wake from Doze). Rebinding on each one dropped
+// in-flight packets, restarted the hub link's UDP probe and, before the
+// P2P client could say nothing had moved, cost every direct path its
+// sockets. So the P2P client decides first, without sending anything
+// (CandidatesMoved: its interface candidates on other networks, IPv6
+// compared by /64), and a non-move costs one Register (and, on macOS, a
+// check that the IPv6 socket's pinned source is still on its interface;
+// conn.repinIPv6Source). A wake from Doze goes through WokeFromSleep,
+// which adds keepalives and an epoch without reopening anything. Android
+// is the exception that needs no candidate change: its sockets are bound
+// to a network handle, and a new handle invalidates them even when the
+// addresses are the same, so a changed net_handle always counts as a move.
+// Without a P2P client there is nothing to decide with, and every change
+// reopens the sockets as before. If the candidates moved between the check
+// and the registration, the sockets are reopened after it.
 func (d *Device) NetworkChanged() error {
 	networkChangeMu.Lock()
 	defer networkChangeMu.Unlock()
@@ -249,6 +271,62 @@ func (d *Device) NetworkChanged() error {
 	if wd == nil {
 		return nil // not connected
 	}
+	_, err := d.networkChangedLocked(wd)
+	return err
+}
+
+// networkChangedLocked is NetworkChanged under networkChangeMu; it reports
+// whether the sockets were reopened.
+func (d *Device) networkChangedLocked(wd *wgdevice.Device) (rebound bool, err error) {
+	client := wd.GetP2PClient()
+	moved := client == nil || client.CandidatesMoved() || sockprotect.Network() != d.boundNetwork.Load()
+	if moved {
+		if err := d.rebindForMove(wd); err != nil {
+			return false, err
+		}
+	} else {
+		// No reopen, so no new IPv6 source pin (macOS): re-pin here if the
+		// pinned address left the interface. P2P's Register below also
+		// moves it to an announced address.
+		wd.RefreshIPv6Source(nil)
+	}
+	if client != nil && client.NetworkChanged() && !moved {
+		return true, d.rebindForMove(wd)
+	}
+	return moved, nil
+}
+
+// WokeFromSleep handles a wake from a long sleep (Android Doze; the host's
+// power.changed): what network.changed does, and then, even when nothing
+// moved and the sockets stay open, a keepalive to every peer with a session
+// and a new P2P epoch. NAT mappings expire during a long sleep while the
+// addresses, candidates and net_handle stay the same: the keepalives let the
+// hub and direct peers learn the new mappings now, and the epoch punches
+// again with a fresh budget (unless the network change already started
+// one). A move still reopens the sockets as in NetworkChanged.
+func (d *Device) WokeFromSleep() error {
+	networkChangeMu.Lock()
+	defer networkChangeMu.Unlock()
+	wd := d.wg.Load()
+	if wd == nil {
+		return nil // not connected
+	}
+	client := wd.GetP2PClient()
+	epoch := client.Epoch()
+	rebound, err := d.networkChangedLocked(wd)
+	if err != nil {
+		return err
+	}
+	if !rebound {
+		wd.SendKeepalivesToPeersWithCurrentKeypair() // rebindForMove sent them
+	}
+	client.StartEpochSince(epoch, "woke from doze")
+	return nil
+}
+
+// rebindForMove is the part of NetworkChanged only a real move needs: the
+// sockets reopened on the new network, keepalives and a new port mapping.
+func (d *Device) rebindForMove(wd *wgdevice.Device) error {
 	if d.bind != nil {
 		d.bind.pathChanged()
 	}
@@ -260,10 +338,10 @@ func (d *Device) NetworkChanged() error {
 			return fmt.Errorf("reopen the WireGuard sockets: %w", err)
 		}
 	}
+	d.boundNetwork.Store(sockprotect.Network())
 	wd.SendKeepalivesToPeersWithCurrentKeypair()
-	if client := wd.GetP2PClient(); client != nil {
-		client.NetworkChanged()
-	}
+	// After BindUpdate: the port may have changed.
+	d.restartPortMapping(wd)
 	return nil
 }
 
@@ -381,4 +459,22 @@ func prefixStrings(ps []netip.Prefix) []string {
 		out = append(out, p.String())
 	}
 	return out
+}
+
+// P2PDiagnostics returns the P2P client's state for the host's diagnostics,
+// or nil when no tunnel (or no P2P client) runs.
+func (d *Device) P2PDiagnostics() *wgdevice.P2PDiagnostics {
+	if d == nil {
+		return nil
+	}
+	wd := d.wg.Load()
+	if wd == nil {
+		return nil
+	}
+	client := wd.GetP2PClient()
+	if client == nil {
+		return nil
+	}
+	diag := client.Diagnostics()
+	return &diag
 }

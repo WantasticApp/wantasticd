@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Wantastic LLC</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

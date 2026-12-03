@@ -43,7 +43,7 @@ const (
 	// listing; it lists peers seen within 5 minutes. Between full lists a
 	// Phase 0 coordinator sends only the peers that changed, and a full list
 	// goes out at the first poll (p2pPeerListInterval) after 5 minutes, so
-	// an idle peer is listed only about every 6 minutes. Three of those
+	// an idle peer is listed only about every 5 minutes. Three of those
 	// intervals (at least 2.5) keep one lost full list, a plain UDP control
 	// datagram, from forgetting every idle peer.
 	p2pPeerForgetAfter = 18 * time.Minute
@@ -68,8 +68,10 @@ const (
 	p2pMaintenanceInterval = 5 * time.Second
 	// p2pPeerListInterval paces peer-list polls; every RegisterAck asks for
 	// one more. Punch relays carry fresh endpoints, so the list is only for
-	// discovery, names and peers that moved.
-	p2pPeerListInterval = 60 * time.Second
+	// discovery, names and peers that moved. With Phase 0 incremental lists
+	// an unchanged poll gets no reply, so a newly online peer is found within
+	// 15 s for the cost of one small request.
+	p2pPeerListInterval = 15 * time.Second
 	// p2pPairRetryHold: after a punch towards a peer failed, the pair is
 	// tried again only in a new network epoch, when the peer's endpoint
 	// changed, or after this long. Punches that work almost always work the

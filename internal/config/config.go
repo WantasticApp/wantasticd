@@ -20,7 +20,6 @@ import (
 	"time"
 	"wantastic-agent/internal/auth"
 
-	"github.com/denisbrodbeck/machineid"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -514,8 +513,10 @@ func (c *Config) GenerateDeviceID() {
 		return
 	}
 
-	// Generate a stable, anonymous device ID.
-	id, err := machineid.ProtectedID("wantastic")
+	// Generate a stable, anonymous device ID: machineid.ProtectedID, or in
+	// an app (embedded core) the same over the state directory's ID, which
+	// runs no command.
+	id, err := auth.ProtectedDeviceID("wantastic")
 	if err != nil {
 		// usage of machine-id is optional, don't scare the user
 		log.Printf("System machine-id not available (%v); falling back to MAC address for device ID.", err)

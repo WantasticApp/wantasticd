@@ -1,0 +1,159 @@
+# Wantastic for macOS: the signed menu-bar app and its packet tunnel app
+# extension (CONTRACT.md). Generate the Xcode project with
+#
+#   cd apple && xcodegen generate
+#
+# Wantastic.xcodeproj is generated (gitignored); this file is the source.
+# The Go core (core/libwantastic.a) comes from `make apple-core` at the repo
+# root and must exist before building. See RUNNING.md.
+name: Wantastic
+
+options:
+  bundleIdPrefix: app.wantastic
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+packages:
+  # The SwiftPM package in this directory: WantasticKit, WantasticControl,
+  # WantasticTray and WantasticTunnel.
+  WantasticPackage:
+    path: .
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: 7R6PNABZ7H
+    CODE_SIGN_STYLE: Manual
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    # The Go core: a universal (arm64 + x86_64) static archive. Both
+    # bundles link it: the extension runs the engine, the app only asks it
+    # the sessionless claim ops (claim.wait, config.from_claim) at sign-in.
+    LIBRARY_SEARCH_PATHS: $(inherited) $(PROJECT_DIR)/core
+    OTHER_LDFLAGS: $(inherited) -lwantastic -lresolv
+    DEAD_CODE_STRIPPING: YES
+    # A plain executable in Debug too (no Previews debug dylib), so the
+    # extension the system loads is laid out as in Release.
+    ENABLE_DEBUG_DYLIB: NO
+  configs:
+    Debug:
+      CODE_SIGN_IDENTITY: Apple Development
+    Release:
+      CODE_SIGN_IDENTITY: Apple Distribution
+
+targets:
+  Wantastic:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+      # The privacy manifest (required-reason APIs the Go runtime calls,
+      # collected data), kept once in docs/app-store for both bundles.
+      - path: ../docs/app-store/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: WantasticTunnel
+        embed: true
+        codeSign: true
+      - package: WantasticPackage
+        product: WantasticTray
+      - package: WantasticPackage
+        product: WantasticControl
+      - package: WantasticPackage
+        product: WantasticKit
+      - package: WantasticPackage
+        product: WantasticTunnel
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: NetworkExtension.framework
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Wantastic
+        CFBundleName: Wantastic
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.utilities
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        # Menu-bar only: no Dock icon, no main menu.
+        LSUIElement: true
+        NSHumanReadableCopyright: © 2026 Wantastic LLC
+        NSPrincipalClass: NSApplication
+        # WireGuard and Go's TLS are standard non-Apple encryption
+        # (docs/app-store/checklist.md section 6): App Store Connect then
+        # asks for no manual compliance answer per build.
+        ITSAppUsesNonExemptEncryption: true
+    entitlements:
+      path: App/Wantastic.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.application-groups:
+          - group.app.wantastic.mac
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.mac
+        PRODUCT_NAME: Wantastic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: App/Wantastic.entitlements
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Mac Development
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Mac App Store
+
+  WantasticTunnel:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: TunnelExtension
+      - path: ../docs/app-store/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: WantasticPackage
+        product: WantasticTunnel
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: NetworkExtension.framework
+    info:
+      path: TunnelExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Wantastic Tunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnel
+    entitlements:
+      path: TunnelExtension/WantasticTunnel.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+        com.apple.security.application-groups:
+          - group.app.wantastic.mac
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.mac.tunnel
+        # The bundle is WantasticTunnel.appex; the module gets another name
+        # so it does not shadow the package's WantasticTunnel module.
+        PRODUCT_NAME: WantasticTunnel
+        PRODUCT_MODULE_NAME: WantasticTunnelExtension
+        CODE_SIGN_ENTITLEMENTS: TunnelExtension/WantasticTunnel.entitlements
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel Mac Development
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel Mac App Store

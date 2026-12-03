@@ -3,13 +3,21 @@
 package embedcore
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"wantastic-agent/internal/auth"
 )
 
 // commandShims are the tools the daemon runs by name on macOS: route, DNS,
@@ -23,10 +31,13 @@ var commandShims = []string{
 	"netstat", "vm_stat", "arp", "ndp", "ping", "ping6", "sh", "bash", "zsh",
 }
 
-// TestEmbeddedRunsNoCommands starts the core with PATH pointing at shims
-// that record every call, lets the tunnel, WUSP warmup and the read-only
-// ops run, and fails if any shim was called or the process forked at all
-// (tools run by absolute path, such as /sbin/route, never reach a shim).
+// TestEmbeddedRunsNoCommands claims the device (claim.wait and
+// config.from_claim, as the app does before any wt_start) and starts the
+// core on the configuration that gives, with PATH pointing at shims that
+// record every call; it lets the tunnel, WUSP warmup and the read-only ops
+// run, and fails if any shim was called or the process forked at all (tools
+// run by absolute path, such as /sbin/route or ioreg's, never reach a
+// shim). The claim and the running core must be the same device.
 func TestEmbeddedRunsNoCommands(t *testing.T) {
 	shims := t.TempDir()
 	calls := filepath.Join(t.TempDir(), "calls")
@@ -52,28 +63,85 @@ func TestEmbeddedRunsNoCommands(t *testing.T) {
 	t.Setenv("PATH", shims)
 
 	clientPriv, clientPub := newKey(t)
+	pubB64 := base64.StdEncoding.EncodeToString(clientPub[:])
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	tunFD, _ := socketpair(t)
-	cfg, _ := json.Marshal(map[string]any{
-		"device_id":   "embedcore-nocmd-test",
-		"private_key": base64.StdEncoding.EncodeToString(clientPriv[:]),
-		"server": map[string]any{
-			"endpoint":             "127.0.0.1",
-			"port":                 hubPort,
-			"public_key":           base64.StdEncoding.EncodeToString(hubPub[:]),
-			"allowed_ips":          []string{"10.99.0.0/24"},
-			"persistent_keepalive": 1,
-		},
-		"interface":            map[string]any{"addresses": []string{"10.99.0.2/32"}, "mtu": 1380, "dns": []string{"10.99.0.1"}},
-		"disable_port_mapping": true,
-	})
+	stateDir := newStateDir(t)
+
+	// The console stand-in: no claim websocket, an approved claim for the
+	// hub stand-in on the signed claim-config request.
+	var mu sync.Mutex
+	var claimDevices []string
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != auth.ClaimConfigPath {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		claimDevices = append(claimDevices, r.Header.Get(auth.HeaderDevice))
+		mu.Unlock()
+		json.NewEncoder(w).Encode(auth.ClaimConfig{
+			Claimed:             true,
+			PublicKey:           pubB64,
+			AssignedIP:          "10.99.0.2/32",
+			ServerKey:           base64.StdEncoding.EncodeToString(hubPub[:]),
+			Endpoint:            "127.0.0.1:" + strconv.Itoa(hubPort),
+			AllowedIPs:          []string{"10.99.0.0/24"},
+			DNSServers:          []string{"10.99.0.1"},
+			MTU:                 1380,
+			PersistentKeepalive: 1,
+		})
+	}))
+	defer console.Close()
+
 	// Watched from here: the hub stand-in above is a daemon-mode WireGuard
 	// device, whose bind runs netstat.
 	forks := watchForks(t)
-	if err := start(string(cfg), tunFD, newStateDir(t)); err != nil {
+	wait := call(t, `{"op":"claim.wait","server":"`+console.URL+`","public_key":"`+pubB64+`","timeout_s":1,"state_dir":"`+stateDir+`"}`)
+	if wait["ok"] != true || wait["claimed"] != true {
+		t.Fatalf("claim.wait = %v", wait)
+	}
+	claim, _ := json.Marshal(wait["claim"])
+	fromClaim := call(t, `{"op":"config.from_claim","server":"`+console.URL+`","private_key":"`+
+		base64.StdEncoding.EncodeToString(clientPriv[:])+`","public_key":"`+pubB64+`","claim":`+string(claim)+`}`)
+	cfgMap, _ := fromClaim["config"].(map[string]any)
+	if fromClaim["ok"] != true || cfgMap == nil {
+		t.Fatalf("config.from_claim = %v", fromClaim)
+	}
+	claimDeviceID, _ := cfgMap["device_id"].(string)
+	cfgMap["disable_port_mapping"] = true
+	cfg, _ := json.Marshal(cfgMap)
+	if err := start(string(cfg), tunFD, stateDir); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	defer stop()
+
+	// One device throughout: the claim requests, the configuration and the
+	// running core all derive from the state directory's ID.
+	hashed, err := auth.HashedDeviceID()
+	if err != nil {
+		t.Fatalf("device id of the running core: %v", err)
+	}
+	mu.Lock()
+	for _, d := range claimDevices {
+		if d != hashed {
+			t.Errorf("claim.wait presented device %q, the running core is %q", d, hashed)
+		}
+	}
+	if len(claimDevices) == 0 {
+		t.Error("claim.wait made no signed claim request")
+	}
+	mu.Unlock()
+	protected, err := auth.ProtectedDeviceID("wantastic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256([]byte(protected)); claimDeviceID != hex.EncodeToString(sum[:]) {
+		t.Errorf("config.from_claim device_id = %q, not the state directory's device", claimDeviceID)
+	}
+	if b, err := os.ReadFile(filepath.Join(stateDir, ".device-id")); err != nil || len(strings.TrimSpace(string(b))) == 0 {
+		t.Errorf("no device ID in the state directory: %v", err)
+	}
 
 	for _, req := range []string{
 		`{"op":"status"}`,

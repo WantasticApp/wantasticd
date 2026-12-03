@@ -91,7 +91,7 @@ func requestWireShape(_ c: WireCase) throws {
 
 @MainActor
 private func upController(_ tunnel: FakeTunnel) async -> TunnelController {
-    let c = TunnelController(loader: { tunnel }, sleep: { _ in await Task.yield() })
+    let c = TunnelController(loader: { _ in tunnel }, sleep: { _ in await Task.yield() })
     await c.load()
     return c
 }

@@ -21,6 +21,15 @@ public final class TunnelController {
     public private(set) var loadError: String?
     /// The accounts on this device, as last read.
     public private(set) var accounts: [Account] = []
+    /// The claim link while this device is not signed in (no account
+    /// configuration yet): the status then carries it, so the tray shows
+    /// "Not signed in" with its login QR code and link, as the daemon's
+    /// status did while it waited for its claim. Set by the app's sign-in.
+    public var claim: ClaimStatus? {
+        didSet {
+            if claim != oldValue { Task { await self.refresh() } }
+        }
+    }
 
     /// The menu is showing: status is polled every second, and every
     /// `idlePollInterval` otherwise (only the icon shows then).
@@ -54,37 +63,70 @@ public final class TunnelController {
     /// The step of the start and stop waits.
     static let waitStep: Duration = .milliseconds(100)
 
-    @ObservationIgnored private let loader: @MainActor () async throws -> any TunnelManaging
+    /// Loads the tunnel configuration (nil when there is none); with
+    /// create, makes and saves one when there is none, which makes the
+    /// system ask the user to allow it.
+    public typealias Loader = @MainActor (_ create: Bool) async throws -> (any TunnelManaging)?
+
+    @ObservationIgnored private let loader: Loader
+    @ObservationIgnored private let needsStartConfig: @MainActor () -> Bool
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var tunnel: (any TunnelManaging)?
+    // A load found no configuration (none created yet, or removed in System
+    // Settings): the tunnel is shown down, and Connect creates one.
+    @ObservationIgnored private var noConfiguration = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     // What the core last reported, kept for the synthesized status while
     // the tunnel is down.
     @ObservationIgnored private var lastKnown: StatusResponse?
+    // A new sign-in's account configuration, kept until a start with it
+    // succeeds: if that first start fails (VPN configuration declined, start
+    // timed out), the next Connect still carries it, as the core has not
+    // saved it yet. It is dropped once the tunnel is seen up or the core
+    // has a configuration of its own (needsStartConfig), so it never
+    // overwrites an account switched to later.
+    @ObservationIgnored private var startConfig: String?
 
-    /// `loader` loads or creates the tunnel configuration (by default the
-    /// system's); `sleep` paces the polling and the start and stop waits
-    /// (tests step it by hand).
-    public init(loader: @escaping @MainActor () async throws -> any TunnelManaging = { try await SystemTunnel.loadOrCreate() },
+    /// `loader` loads, or with create makes, the tunnel configuration (by
+    /// default the system's); `needsStartConfig` tells whether the core
+    /// still lacks a saved account configuration, so a sign-in's start
+    /// option is still needed (the app checks for config.conf); `sleep`
+    /// paces the polling and the start and stop waits (tests step it by
+    /// hand).
+    public init(loader: @escaping Loader = { create in try await SystemTunnel.load(create: create) },
+                needsStartConfig: @escaping @MainActor () -> Bool = { true },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.loader = loader
+        self.needsStartConfig = needsStartConfig
         self.sleep = sleep
     }
 
     // MARK: Configuration and lifecycle
 
-    /// Loads (or creates) the tunnel configuration. Safe to call again after
-    /// a failure.
+    /// Loads the tunnel configuration if there is one; never creates or
+    /// saves one, so launching never asks to add a VPN configuration. That
+    /// happens on the first Connect (or the first start after sign-in).
+    /// Safe to call again after a failure.
     public func load() async {
+        await load(create: false)
+    }
+
+    private func load(create: Bool) async {
         if tunnel != nil { return }
         do {
-            let t = try await loader()
-            tunnel = t
+            if let t = try await loader(create) {
+                tunnel = t
+                noConfiguration = false
+                tunnelStatus = t.status
+                t.onStatusChange = { [weak self] s in self?.tunnelChanged(s) }
+            } else {
+                noConfiguration = true
+                tunnelStatus = .invalid
+            }
             loadError = nil
-            tunnelStatus = t.status
-            t.onStatusChange = { [weak self] s in self?.tunnelChanged(s) }
         } catch {
             loadError = error.localizedDescription
+            noConfiguration = false
             tunnelStatus = .invalid
         }
         await refresh()
@@ -92,13 +134,23 @@ public final class TunnelController {
 
     private func tunnelChanged(_ s: TunnelStatus) {
         tunnelStatus = s
+        // Up: the core started with (and saved) the configuration, whoever
+        // started it (a Connect that timed out, System Settings).
+        if s.isUp { startConfig = nil }
         Task { await self.refresh() }
     }
 
     /// Brings the tunnel up: starts the extension if it is not running, then
     /// makes sure the core's device is connected. Returns the core's notice.
+    /// config, when set, is the account configuration the extension starts
+    /// with (a new sign-in); otherwise the core uses the one it keeps.
     @discardableResult
-    public func connect() async throws -> String {
+    public func connect(config: String? = nil) async throws -> String {
+        if let config { startConfig = config }
+        // Once the core keeps a configuration, a sign-in's would overwrite
+        // whatever account it uses now.
+        if startConfig != nil, !needsStartConfig() { startConfig = nil }
+        let config = startConfig
         guard var tunnel = try await loadedTunnel() else { throw ControlError.notInstalled(loadError ?? "") }
         if tunnel.status == .disconnecting {
             // Starting during a stop is lost when the stop completes.
@@ -107,18 +159,20 @@ public final class TunnelController {
         if !tunnel.status.isUp {
             if tunnel.status != .connecting {
                 do {
-                    try await tunnel.start()
+                    try await tunnel.start(config: config)
                 } catch ControlError.configurationGone {
                     // Removed or replaced in System Settings since launch:
                     // load (or create) it again and retry once.
                     drop(tunnel)
                     guard let fresh = try await loadedTunnel() else { throw ControlError.notInstalled(loadError ?? "") }
                     tunnel = fresh
-                    try await tunnel.start()
+                    try await tunnel.start(config: config)
                 }
             }
             tunnelStatus = tunnel.status
             try await waitUntilUp(tunnel)
+            // Up: the core saved the configuration it started with.
+            if startConfig == config { startConfig = nil }
         }
         await refresh()
         if let st = status, st.running, st.deviceRunning { return "" }
@@ -141,8 +195,10 @@ public final class TunnelController {
         tunnelStatus = tunnel.status
     }
 
+    /// The tunnel configuration, created (and so asked for) if there is
+    /// none: only for a user's Connect or the first start after sign-in.
     private func loadedTunnel() async throws -> (any TunnelManaging)? {
-        if tunnel == nil { await load() }
+        if tunnel == nil { await load(create: true) }
         return tunnel
     }
 
@@ -207,7 +263,16 @@ public final class TunnelController {
     /// Re-reads the core's status (or synthesizes it while the tunnel is down).
     public func refresh() async {
         guard let tunnel else {
-            status = nil
+            if noConfiguration {
+                // None created yet: shown down, with Connect to create it
+                // (and the claim, while not signed in).
+                tunnelStatus = .invalid
+                status = offlineStatus()
+            } else {
+                // Not loaded, or it failed to load: nothing runs, but a
+                // device waiting for its claim still shows how to sign in.
+                status = claim.map { StatusResponse(running: true, claim: $0) }
+            }
             return
         }
         tunnelStatus = tunnel.status
@@ -232,6 +297,10 @@ public final class TunnelController {
     /// would read as a core too old to support it.
     private func offlineStatus() -> StatusResponse {
         var st = StatusResponse(running: true, deviceRunning: false, exitNodeState: ExitNodeStatus())
+        if let claim {
+            st.claim = claim
+            return st
+        }
         if let last = lastKnown {
             st.localAccess = last.localAccess
             st.pubKey = last.pubKey

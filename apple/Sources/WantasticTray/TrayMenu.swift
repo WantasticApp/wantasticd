@@ -116,6 +116,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     private var syncTimer: Timer?
     private var openMenus = 0
     private var views: [TrayRowView] = []
+    private var declarationWindow: DataDeclarationWindow?
 
     public init(controller: TunnelController, strings: TrayStrings = .current) {
         self.controller = controller
@@ -256,6 +257,8 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
                action: #selector(openLicense))
         native(NSMenuItem(), s("about.source"), tip: s("about.source.tooltip", Self.projectSourceURL), in: aboutMenu,
                action: #selector(openSource))
+        // The data declaration accepted on first launch, to read again.
+        native(NSMenuItem(), s("consent.menu"), tip: "", in: aboutMenu, action: #selector(showDataDeclaration))
         about.submenu = aboutMenu
     }
 
@@ -898,6 +901,12 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     @objc private func openConsole() { open(Self.consoleURL) }
     @objc private func openLicense() { open(Self.projectLicenseURL) }
     @objc private func openSource() { open(Self.projectSourceURL) }
+
+    @objc private func showDataDeclaration() {
+        let w = declarationWindow ?? DataDeclarationWindow(mode: .review, strings: s)
+        declarationWindow = w
+        w.show()
+    }
 
     private func open(_ link: String) {
         guard !link.isEmpty, let url = URL(string: link) else { return }

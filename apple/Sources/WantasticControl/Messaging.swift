@@ -76,9 +76,11 @@ public protocol TunnelManaging: AnyObject {
     var onStatusChange: (@MainActor (TunnelStatus) -> Void)? { get set }
     /// The channel to the running extension.
     var messaging: any ProviderMessaging { get }
-    /// Starts the extension. Throws `ControlError.configurationGone` when the
-    /// configuration no longer exists, so the caller can load it again.
-    func start() async throws
+    /// Starts the extension, with config (the account configuration JSON)
+    /// as its "config" start option when set; without it the core uses the
+    /// configuration it keeps. Throws `ControlError.configurationGone` when
+    /// the configuration no longer exists, so the caller can load it again.
+    func start(config: String?) async throws
     func stop()
 }
 
@@ -180,13 +182,16 @@ private final class ResumeOnce: @unchecked Sendable {
     }
 }
 
-/// The Wantastic packet tunnel's configuration in the system, loaded or
-/// created on first use.
+/// The Wantastic packet tunnel's configuration in the system, loaded at
+/// launch and created on the first start.
 @MainActor
 public final class SystemTunnel: TunnelManaging {
     /// The extension's bundle identifier (placeholder until the Xcode
     /// project fixes the team and bundle IDs).
     public static let defaultProviderBundleID = "app.wantastic.mac.tunnel"
+    /// The start option carrying the account configuration
+    /// (WantasticTunnel's TunnelConfiguration.configOption).
+    public static let configOption = "config"
 
     public let manager: NETunnelProviderManager
     public var onStatusChange: (@MainActor (TunnelStatus) -> Void)?
@@ -216,10 +221,12 @@ public final class SystemTunnel: TunnelManaging {
         onStatusChange?(now)
     }
 
-    /// Loads Wantastic's VPN configuration, creating and saving it the first
-    /// time (which asks the user to allow it).
-    public static func loadOrCreate(providerBundleID: String = defaultProviderBundleID,
-                                    name: String = "Wantastic") async throws -> SystemTunnel {
+    /// Loads Wantastic's VPN configuration; nil when there is none. With
+    /// create, makes and saves it when there is none (or re-enables a
+    /// disabled one), which asks the user to allow it: only on a user's
+    /// Connect or the first start after sign-in, never at launch.
+    public static func load(create: Bool, providerBundleID: String = defaultProviderBundleID,
+                            name: String = "Wantastic") async throws -> SystemTunnel? {
         let managers: [NETunnelProviderManager]
         do {
             managers = try await NETunnelProviderManager.loadAllFromPreferences()
@@ -229,6 +236,11 @@ public final class SystemTunnel: TunnelManaging {
         let existing = managers.first {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundleID
         }
+        if let existing, !create {
+            // A disabled one is enabled again by start().
+            return SystemTunnel(manager: existing)
+        }
+        guard create else { return nil }
         let manager = existing ?? NETunnelProviderManager()
         if existing == nil || !manager.isEnabled {
             let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
@@ -256,7 +268,7 @@ public final class SystemTunnel: TunnelManaging {
     /// Re-reads the configuration before starting: the user may have
     /// switched it off (another VPN turned on, or System Settings) or removed
     /// it since launch, and `startVPNTunnel` fails on a disabled or stale one.
-    public func start() async throws {
+    public func start(config: String?) async throws {
         do {
             try await manager.loadFromPreferences()
         } catch {
@@ -273,7 +285,7 @@ public final class SystemTunnel: TunnelManaging {
             }
         }
         do {
-            try manager.connection.startVPNTunnel()
+            try manager.connection.startVPNTunnel(options: config.map { [Self.configOption: $0 as NSString] })
         } catch let error as NEVPNError
             where error.code == .configurationInvalid || error.code == .configurationStale {
             throw ControlError.configurationGone

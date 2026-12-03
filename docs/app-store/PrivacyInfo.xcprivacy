@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Privacy manifest for Wantastic for macOS (app.wantastic.mac and its packet
+  tunnel extension app.wantastic.mac.tunnel).
+
+  Where it goes: add this file to BOTH targets in the Xcode project (Copy
+  Bundle Resources), so it ends up at
+    Wantastic.app/Contents/Resources/PrivacyInfo.xcprivacy and
+    Wantastic.app/Contents/PlugIns/<tunnel>.appex/Contents/Resources/PrivacyInfo.xcprivacy.
+  Both bundles link the Go core (libwantastic.a; apple/project.yml): the
+  extension runs the engine, the app runs the sessionless claim ops at
+  sign-in. The core makes the required-reason calls below. It is
+  first-party code linked statically, so it is covered by this manifest,
+  not by a separate SDK manifest.
+
+  How the API list was found (3 Dec 2026, wantasticd main 3955449):
+    - The core was built as the extension links it
+      (CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 -buildmode=c-archive
+      ./internal/libwantastic) and its undefined symbols listed with nm -u.
+      Symbols on Apple's required-reason list: stat, fstat, fstatat, lstat
+      (file timestamp) and mach_absolute_time (system boot time). None of
+      statfs, fstatfs, statvfs, fstatvfs, getattrlist* (disk space) appear.
+    - The Swift sources (apple/Sources, apple/App, apple/TunnelExtension)
+      were searched: no UserDefaults, systemUptime, mach_absolute_time or
+      volume-capacity APIs today. One file-attribute call:
+      SignIn.isSignedIn (WantasticControl/SignIn.swift) reads
+      FileManager.attributesOfItem of config.conf in the App Group
+      container for its size; C617.1 below covers it.
+      FileManager.containerURL(forSecurityApplicationGroupIdentifier:) is
+      not a required-reason API.
+  Re-check both after every change to the core or the Swift code
+  (nm -u on apple/core/libwantastic.a; Xcode's privacy report after an
+  archive).
+
+  Collected data types mirror docs/app-store/privacy-label.md, section 2,
+  for the rows that come from this binary's own code. Update both together.
+-->
+<plist version="1.0">
+<dict>
+	<!-- No tracking: no advertising, analytics or data-broker SDKs, nothing
+	     combined with other companies' data. -->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array>
+		<!-- Account / tenant ID of the device, from the claim. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeUserID</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- WireGuard public key, Wantastic device ID and serial, hashed
+		     hardware ID (claim), MAC addresses of wired interfaces. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeDeviceID</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- Daily internet speed test results. Remove this entry if the
+		     speed test is turned off in embedded mode. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePerformanceData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- Connection and handshake times, traffic counters, relay rate,
+		     NAT class and path, OS version, model, CPU, memory, uptime. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- Hostname, interface names and addresses, public IP and port,
+		     overlay IP, time zone, LAN neighbour table (IP and MAC of other
+		     devices on the LAN, while that collector is on). -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherDataTypes</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+	</array>
+
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<!-- File timestamp APIs: stat, fstat, fstatat, lstat.
+		     Called by the Go runtime's os package (os.Stat, os.ReadFile,
+		     os.MkdirAll, os.Rename) on the core's state files, which all live
+		     in the App Group container passed to wt_start: config.conf, keys,
+		     accounts, WUSP caches, network-speed.json, the serial, and
+		     wantastic-core.log (engine.go openLog stats it for its size to
+		     rotate it). C617.1 covers timestamps, size and other metadata of
+		     files inside the app container or app group container. Nothing
+		     read through these calls is sent off the device.
+		     Residual, not covered by any listed reason: inside the extension
+		     the core also reads two system files with os.ReadFile, which
+		     fstat()s them for their size only: /etc/ntp.conf
+		     (desktop_darwin.go) and /etc/hosts (osneighbors_darwin.go). No
+		     timestamp is read. Dropping those two reads in embedded mode would
+		     remove the gap. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<!-- System boot time APIs: mach_absolute_time.
+		     Called by the Go runtime for its monotonic clock (time.Now,
+		     time.Since, timers, tickers): keepalive and handshake timers,
+		     P2P punch scheduling, ping round-trip times, the tray's "Up"
+		     duration. 35F9.1 covers measuring time elapsed between events in
+		     the app and running timers; elapsed times between in-app events
+		     may be sent off the device (handshake ages, latencies).
+		     Not covered: the core also reads kern.boottime with sysctl and
+		     sends the Mac's uptime to the hub as Device.DeviceInfo.UpTime
+		     (desktop_darwin.go, desktop.go). sysctl is not on Apple's
+		     required-reason list, but 35F9.1 forbids sending boot-time-derived
+		     information off the device other than in-app elapsed times, and
+		     system uptime is a known fingerprinting signal. Recommended: omit
+		     UpTime in embedded mode (owner decision). -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+		<!-- User defaults: UserDefaults.standard in the app (not the
+		     extension), to remember that the 5.4 data declaration was accepted
+		     (docs/app-store/vpn-consent-screen.md, "Storage"). CA92.1 covers
+		     information only this app reads and writes. No code uses
+		     UserDefaults yet; this entry is for the consent screen. If the
+		     flag is kept in the App Group suite instead
+		     (UserDefaults(suiteName: "group.…")), replace CA92.1 with 1C8F.1.
+		     If the consent screen ends up storing the flag in a file instead,
+		     delete this entry. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<!-- Disk space: not declared. No statfs/fstatfs/statvfs/fstatvfs/
+		     getattrlist symbol in the core and no volume-capacity API in the
+		     Swift code. (The Linux-only syscall.Statfs in
+		     internal/wusp/platforms/sysresources_linux.go is not built for
+		     darwin.) Active keyboards: not used. -->
+	</array>
+</dict>
+</plist>

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import WantasticTray
@@ -72,8 +73,56 @@ private func goCatalog() throws -> [String: [String: String]] {
         for (key, text) in goStrings {
             #expect(swift[key] == text, "\(lang) \(key)")
         }
-        // Keys only the port has: the extension-specific rows.
-        #expect(Set(swift.keys).subtracting(goStrings.keys) == ["details.allow.vpn", "exit.connect.first"],
+        // Keys only the port has: the extension-specific rows and the data
+        // declaration window.
+        #expect(Set(swift.keys).subtracting(goStrings.keys) == Set(["details.allow.vpn", "exit.connect.first"] + consentKeys),
                 "language \(lang)")
     }
+}
+
+private let consentKeys = [
+    "consent.title", "consent.collect.lead", "consent.collect", "consent.traffic.lead", "consent.traffic",
+    "consent.use.lead", "consent.use", "consent.askai", "consent.policy", "consent.continue", "consent.close",
+    "consent.translation", "consent.menu",
+]
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func dataDeclarationIsComplete(_ lang: String) {
+    // Every string of the declaration is there; only English has no
+    // "this is a translation" footer.
+    for key in consentKeys where key != "consent.translation" {
+        let text = trayCatalog[lang]?[key] ?? ""
+        #expect(!text.isEmpty, "\(lang) \(key)")
+    }
+    let footer = trayCatalog[lang]?["consent.translation"]
+    #expect(footer?.isEmpty == (lang == "en"))
+    #expect(DataDeclaration.paragraphs(TrayStrings(lang)).count == 4)
+}
+
+@Test func dataDeclarationAcceptanceIsVersioned() throws {
+    let suite = "wantastic.test.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(!DataDeclaration.isAccepted(defaults))
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    DataDeclaration.recordAcceptance(defaults, now: now)
+    #expect(DataDeclaration.isAccepted(defaults))
+    #expect(defaults.object(forKey: DataDeclaration.acceptedAtKey) as? Date == now)
+    // An older version accepted: shown again.
+    defaults.set(DataDeclaration.currentVersion - 1, forKey: DataDeclaration.acceptedVersionKey)
+    #expect(!DataDeclaration.isAccepted(defaults))
+}
+
+@MainActor
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func dataDeclarationFitsWithoutScrolling(_ lang: String) throws {
+    // Spec: all of the text shows at the default size in every language,
+    // German and French being the longest; the window is sized to it.
+    _ = NSApplication.shared
+    let window = DataDeclarationWindow(mode: .firstUse, strings: TrayStrings(lang)).makeWindow()
+    let content = try #require(window.contentView)
+    let height = content.fittingSize.height
+    #expect(height > 300 && height < 900, "\(lang): \(height)")
+    #expect(window.contentLayoutRect.height >= height - 1, "\(lang)")
+    #expect(content.userInterfaceLayoutDirection == (lang == "ar" ? .rightToLeft : .leftToRight))
 }

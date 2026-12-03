@@ -44,8 +44,12 @@ final class FakeTunnel: TunnelManaging {
         self.status = status
     }
 
-    func start() async throws {
+    /// The config option of each start.
+    var startConfigs: [String?] = []
+
+    func start(config: String?) async throws {
         starts += 1
+        startConfigs.append(config)
         startedFrom.append(status)
         if let e = startError {
             startError = nil
@@ -113,11 +117,11 @@ private let connectedStatus = #"""
 @MainActor
 private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> TunnelController {
     if let clock {
-        return TunnelController(loader: { tunnel }, sleep: { d in await clock.sleep(d) })
+        return TunnelController(loader: { _ in tunnel }, sleep: { d in await clock.sleep(d) })
     }
     // Each wait step moves the fake tunnel on by one scripted state, at no
     // real cost.
-    return TunnelController(loader: { tunnel }, sleep: { _ in
+    return TunnelController(loader: { _ in tunnel }, sleep: { _ in
         await MainActor.run { tunnel.advance() }
         await Task.yield()
     })
@@ -284,7 +288,7 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
 
 @MainActor
 @Test func noConfigurationIsDaemonDown() async {
-    let c = TunnelController(loader: { throw ControlError.notInstalled("declined") })
+    let c = TunnelController(loader: { _ in throw ControlError.notInstalled("declined") })
     await c.load()
     #expect(c.status == nil && c.loadError == "declined")
     await #expect(throws: ControlError.notInstalled("declined")) { try await c.connect() }
@@ -351,7 +355,7 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
     let tunnel = FakeTunnel(.disconnecting)
     tunnel.stopSequence = []
     tunnel.fake.replies[.status] = connectedStatus
-    let c = TunnelController(loader: { tunnel }, sleep: { _ in
+    let c = TunnelController(loader: { _ in tunnel }, sleep: { _ in
         await MainActor.run {
             if tunnel.status == .disconnecting { tunnel.set(.disconnected) }
         }
@@ -370,7 +374,7 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
     let fresh = FakeTunnel(.disconnected)
     fresh.fake.replies[.status] = connectedStatus
     var loads = 0
-    let c = TunnelController(loader: {
+    let c = TunnelController(loader: { _ in
         loads += 1
         return loads == 1 ? stale : fresh
     }, sleep: { _ in await Task.yield() })
@@ -406,4 +410,100 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
     let c = makeController(tunnel)
     await c.load()
     #expect(c.status?.exitNodeState == ExitNodeStatus())
+}
+
+@MainActor
+@Test func claimShowsUntilSignedInAndConnectPassesTheConfig() async throws {
+    let tunnel = FakeTunnel(.disconnected)
+    tunnel.fake.replies[.status] = connectedStatus
+    let c = makeController(tunnel)
+    // Not signed in, no VPN configuration loaded yet: the claim alone shows.
+    c.claim = ClaimStatus(url: "https://console.wantastic.app/#desktop?claim_public_key=k", publicKey: "k")
+    await c.refresh()
+    #expect(c.status?.claim?.publicKey == "k")
+    await c.load()
+    #expect(c.status?.claim?.url.hasSuffix("claim_public_key=k") == true && c.status?.deviceRunning == false)
+
+    // Claimed: the claim goes and the tunnel starts with the new config. A
+    // first start that fails keeps the config for the next Connect.
+    c.claim = nil
+    tunnel.startError = ControlError.notInstalled("declined")
+    await #expect(throws: ControlError.self) { try await c.connect(config: #"{"server":"x"}"#) }
+    try await c.connect()
+    #expect(tunnel.startConfigs == [#"{"server":"x"}"#, #"{"server":"x"}"#])
+    #expect(c.status?.claim == nil && c.status?.deviceRunning == true)
+
+    // Once a start with it succeeded, later starts use the configuration the
+    // core keeps.
+    c.disconnect()
+    try await c.connect()
+    #expect(tunnel.startConfigs == [#"{"server":"x"}"#, #"{"server":"x"}"#, nil])
+}
+
+@MainActor
+@Test func launchLoadsButNeverCreatesTheConfiguration() async throws {
+    // No VPN configuration yet: launch only looks (no "Add VPN
+    // Configurations" prompt), shows the tunnel down with Connect, and the
+    // first Connect creates it.
+    let tunnel = FakeTunnel(.disconnected)
+    tunnel.fake.replies[.status] = connectedStatus
+    var loads: [Bool] = []
+    var exists = false
+    let c = TunnelController(loader: { create in
+        loads.append(create)
+        if create { exists = true }
+        return exists ? tunnel : nil
+    }, sleep: { _ in await Task.yield() })
+    await c.load()
+    #expect(loads == [false] && c.loadError == nil && c.tunnelStatus == .invalid)
+    #expect(c.status?.running == true && c.status?.deviceRunning == false && c.status?.claim == nil)
+    // Not signed in yet: the claim shows on the same synthesized status.
+    c.claim = ClaimStatus(url: "https://console.wantastic.app/#desktop?claim_public_key=k", publicKey: "k")
+    await c.refresh()
+    #expect(c.status?.claim?.publicKey == "k")
+    c.claim = nil
+
+    try await c.connect()
+    #expect(loads == [false, true] && tunnel.starts == 1 && c.tunnelStatus == .connected)
+    // Loaded now: later loads and connects do not ask again.
+    await c.load()
+    #expect(loads == [false, true])
+}
+
+@MainActor
+@Test func signInConfigIsDroppedOnceTheTunnelCameUp() async throws {
+    // The first start after sign-in times out but the tunnel comes up later
+    // (or is started from System Settings): the core saved the sign-in's
+    // configuration, so later Connects must not pass it again and undo an
+    // account switch made since.
+    let tunnel = FakeTunnel(.disconnected)
+    tunnel.startSequence = [.connecting]
+    tunnel.fake.replies[.status] = connectedStatus
+    let c = makeController(tunnel)
+    await c.load()
+    await #expect(throws: ControlError.startTimedOut) { try await c.connect(config: #"{"server":"x"}"#) }
+    tunnel.set(.connected)
+    c.disconnect()
+    tunnel.startSequence = [.connected]
+    try await c.connect()
+    #expect(tunnel.startConfigs == [#"{"server":"x"}"#, nil])
+}
+
+@MainActor
+@Test func signInConfigIsDroppedOnceTheCoreKeepsOne() async throws {
+    // A start that failed outright keeps the sign-in's configuration only
+    // while the core has none saved (config.conf).
+    let tunnel = FakeTunnel(.disconnected)
+    tunnel.fake.replies[.status] = connectedStatus
+    var signedIn = false
+    let c = TunnelController(loader: { _ in tunnel }, needsStartConfig: { !signedIn }, sleep: { _ in
+        await MainActor.run { tunnel.advance() }
+        await Task.yield()
+    })
+    await c.load()
+    tunnel.startError = ControlError.notInstalled("declined")
+    await #expect(throws: ControlError.self) { try await c.connect(config: #"{"server":"x"}"#) }
+    signedIn = true
+    try await c.connect()
+    #expect(tunnel.startConfigs == [#"{"server":"x"}"#, nil])
 }

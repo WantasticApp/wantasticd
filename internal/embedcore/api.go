@@ -9,9 +9,16 @@ package embedcore
 import (
 	"errors"
 
+	"wantastic-agent/internal/auth"
 	"wantastic-agent/internal/device"
 	"wantastic-agent/internal/platform/sockprotect"
 )
+
+// The device identity of an app comes from its state directory, never from
+// machineid (ioreg on macOS: no subprocesses in an app). It holds from the
+// first op, so claim.wait and config.from_claim before wt_start present the
+// device the running core will be.
+func init() { auth.UseStateDirIdentity(true) }
 
 // Start runs the engine in embedded mode with the account configuration
 // JSON (empty: the one stored in stateDir). tunFD is the host's open TUN, or

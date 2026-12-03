@@ -91,4 +91,10 @@ cmd/wantasticd/rsrc_windows_*.syso
 
 # Go core libraries built by make apple-core and make android-core.
 apple/core/
+# The macOS Xcode project is generated from apple/project.yml (xcodegen);
+# apple/build/ holds local app builds (RUNNING.md).
+apple/Wantastic.xcodeproj/
+apple/build/
+# Xcode's per-user SwiftPM state for the apple package.
+apple/.swiftpm/
 android/core/src/main/jniLibs/

@@ -1,4 +1,4 @@
-//go:build !android && !ios && !windows
+//go:build !android && !ios && !windows && !wantastic_iosbudget
 
 /* SPDX-License-Identifier: MIT
  *

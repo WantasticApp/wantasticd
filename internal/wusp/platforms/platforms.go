@@ -121,7 +121,7 @@ func DetectKind(opts Options) Kind {
 	}
 
 	switch runtime.GOOS {
-	case "darwin":
+	case "darwin", "ios": // iOS: the Apple probe, in-process (desktop_apple_ios.go)
 		return KindMacOS
 	case "windows":
 		return KindWindows

@@ -118,6 +118,7 @@ func (d *Device) startEmbeddedTUN(h *embeddedHost) (tun.Device, error) {
 		return nil, err
 	}
 	d.nativeTun = dev
+	h.dev.Store(d)
 	d.exitGuard.setTenant(d.config.Interface.Addresses, d.config.Server.AllowedIPs)
 	d.mu.Lock()
 	d.tunName = name

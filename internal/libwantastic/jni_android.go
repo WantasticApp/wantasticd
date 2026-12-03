@@ -14,7 +14,6 @@ import "C"
 
 import (
 	"fmt"
-	"runtime/debug"
 
 	"wantastic-agent/internal/embedcore"
 	"wantastic-agent/internal/platform/sockprotect"
@@ -22,19 +21,6 @@ import (
 
 // The Go side of the Android JNI layer (docs/embed-core-contract.md §12);
 // the JNI entry points are in jni_android.c.
-
-// Memory budget of the :tunnel process: a soft limit the GC works to keep
-// the heap under, and a GC that runs twice as often as the default.
-const (
-	androidMemoryLimit = 64 << 20
-	androidGCPercent   = 50
-)
-
-// beforeStart applies the Android memory budget.
-func beforeStart() {
-	debug.SetMemoryLimit(androidMemoryLimit)
-	debug.SetGCPercent(androidGCPercent)
-}
 
 // wt_android_set_host installs (on != 0) or removes the protect hook that
 // calls up into the Kotlin CoreHost through jni_android.c. Every socket is

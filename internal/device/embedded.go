@@ -78,6 +78,9 @@ type embeddedHost struct {
 
 	// pings are the open DialTunnelPing connections awaiting replies.
 	pings tunnelPings
+
+	// dev is the device whose tunnel last started on this host.
+	dev atomic.Pointer[Device]
 }
 
 var embedded atomic.Pointer[embeddedHost]
@@ -88,6 +91,21 @@ var errEmbeddedExec = errors.New("not available inside the app's tunnel host")
 
 // Embedded reports whether the engine runs embedded in an app extension.
 func Embedded() bool { return embedded.Load() != nil }
+
+// EmbeddedWireGuard returns the WireGuard device of the embedded tunnel, or
+// nil outside embedded mode or before a tunnel started. Diagnostics and the
+// memory soak (internal/embedcore) read peer counts and add peers through it.
+func EmbeddedWireGuard() *wgdevice.Device {
+	h := embedded.Load()
+	if h == nil {
+		return nil
+	}
+	d := h.dev.Load()
+	if d == nil {
+		return nil
+	}
+	return d.wg.Load()
+}
 
 func newEmbeddedHost(tunFD int, onChange func()) *embeddedHost {
 	return &embeddedHost{

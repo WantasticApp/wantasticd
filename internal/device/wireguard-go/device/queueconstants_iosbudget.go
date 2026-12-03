@@ -1,4 +1,4 @@
-//go:build ios
+//go:build ios || wantastic_iosbudget
 
 /* SPDX-License-Identifier: MIT
  *
@@ -8,6 +8,9 @@
 package device
 
 // Fit within memory limits for iOS's Network Extension API, which has stricter requirements.
+// (Wantastic: the file is not named _ios.go so that the wantastic_iosbudget tag can build
+// these sizes into a darwin test binary for the memory soak; internal/embedcore sets them
+// from the core's budget before a device starts.)
 // These are vars instead of consts, because heavier network extensions might want to reduce
 // them further.
 var (

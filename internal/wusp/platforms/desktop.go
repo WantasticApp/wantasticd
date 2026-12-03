@@ -96,9 +96,10 @@ type desktopWiFi struct {
 }
 
 // desktopKind reports whether kind is the desktop OS this binary runs on, so
-// tests building a macOS backend on Linux keep the generic path.
+// tests building a macOS backend on Linux keep the generic path. An iOS core
+// is a KindMacOS backend with the in-process Apple probe.
 func desktopKind(kind Kind) bool {
-	return (kind == KindMacOS && runtime.GOOS == "darwin") || (kind == KindWindows && runtime.GOOS == "windows")
+	return (kind == KindMacOS && (runtime.GOOS == "darwin" || runtime.GOOS == "ios")) || (kind == KindWindows && runtime.GOOS == "windows")
 }
 
 // collectDesktop is collectAll for a native desktop probe.

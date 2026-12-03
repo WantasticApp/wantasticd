@@ -28,6 +28,7 @@ import (
 	wgdevice "wantastic-agent/internal/device/wireguard-go/device"
 	"wantastic-agent/internal/diaglog"
 	modemPkg "wantastic-agent/internal/modem"
+	"wantastic-agent/internal/platform/budget"
 	"wantastic-agent/internal/wusp"
 	"wantastic-agent/internal/wusp/platforms"
 )
@@ -344,14 +345,19 @@ func newUSPRuntime(cfg *config.Config, transport uspTransport, softwareVersion s
 	cachedBackend.SetChangeObserver(func(previous, current *wusp.Message) {
 		go runtime.emitDataModelChanges(previous, current)
 	})
-	if err := runtime.agent.Bootstrap(wusp.FillOptions{
-		Profile:   wusp.FillProfileRealistic,
-		DeviceID:  wuspSerial,
-		Timestamp: time.Now().UTC(),
-		Overwrite: true,
-	}); err != nil {
-		runtime.Close()
-		return nil, err
+	// The schema fill holds a generated value for every TR-181 parameter
+	// (about 75 MB of heap); the iOS budget leaves it out and serves only
+	// what the collectors report.
+	if budget.Current().WUSPSchemaFill {
+		if err := runtime.agent.Bootstrap(wusp.FillOptions{
+			Profile:   wusp.FillProfileRealistic,
+			DeviceID:  wuspSerial,
+			Timestamp: time.Now().UTC(),
+			Overwrite: true,
+		}); err != nil {
+			runtime.Close()
+			return nil, err
+		}
 	}
 	go func() {
 		defer close(runtime.warmupDone)

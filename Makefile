@@ -202,6 +202,42 @@ apple-core:
 	rm -f $(APPLE_CORE_DIR)/libwantastic-arm64.a $(APPLE_CORE_DIR)/libwantastic-amd64.a $(APPLE_CORE_DIR)/libwantastic-amd64.h
 	lipo -info $(APPLE_CORE_DIR)/libwantastic.a
 
+# Go core of the iOS packet tunnel extension (apple/ios/README.md): GOOS=ios
+# C archives for iphoneos arm64 and the simulator (arm64 + x86_64, lipo'd),
+# packaged with the generated header as apple/core/Wantastic.xcframework
+# (gitignored). The iOS memory budget (internal/platform/budget/ios.go) and
+# wireguard-go's iOS queue sizes come with GOOS=ios; no extra tag is needed.
+APPLE_IOS_MIN ?= 17.0
+IOS_CORE_BUILD = $(APPLE_CORE_DIR)/ios-build
+IOS_XCFRAMEWORK = $(APPLE_CORE_DIR)/Wantastic.xcframework
+
+ios-core:
+	@command -v xcodebuild >/dev/null && xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 || { echo "ios-core needs Xcode with the iOS SDK (xcode-select -s /Applications/Xcode.app)"; exit 1; }
+	@rm -rf $(IOS_CORE_BUILD) $(IOS_XCFRAMEWORK)
+	@set -e; for slice in iphoneos:arm64:arm64 iphonesimulator:arm64:arm64 iphonesimulator:amd64:x86_64; do \
+		sdk=$${slice%%:*}; rest=$${slice#*:}; goarch=$${rest%%:*}; carch=$${rest#*:}; \
+		case $$sdk in iphoneos) minflag=-miphoneos-version-min=$(APPLE_IOS_MIN) ;; *) minflag=-mios-simulator-version-min=$(APPLE_IOS_MIN) ;; esac; \
+		sysroot=$$(xcrun --sdk $$sdk --show-sdk-path); \
+		flags="-isysroot $$sysroot -arch $$carch $$minflag"; \
+		out=$(IOS_CORE_BUILD)/$$sdk-$$goarch; mkdir -p $$out; \
+		echo "Building $$out/libwantastic.a for ios/$$goarch ($$sdk)"; \
+		CGO_ENABLED=1 GOOS=ios GOARCH=$$goarch CC="$$(xcrun --sdk $$sdk -f clang) $$flags" \
+			CGO_CFLAGS="-O2 $$flags" CGO_LDFLAGS="$$flags" \
+			$(GOCMD) build -buildmode=c-archive -trimpath -ldflags=$(APPLE_CORE_LDFLAGS) \
+			-o $$out/libwantastic.a ./internal/libwantastic; \
+	done
+	@mkdir -p $(IOS_CORE_BUILD)/iphonesimulator $(IOS_CORE_BUILD)/include
+	lipo -create -output $(IOS_CORE_BUILD)/iphonesimulator/libwantastic.a \
+		$(IOS_CORE_BUILD)/iphonesimulator-arm64/libwantastic.a $(IOS_CORE_BUILD)/iphonesimulator-amd64/libwantastic.a
+	cp $(IOS_CORE_BUILD)/iphoneos-arm64/libwantastic.h $(IOS_CORE_BUILD)/include/libwantastic.h
+	xcodebuild -create-xcframework \
+		-library $(IOS_CORE_BUILD)/iphoneos-arm64/libwantastic.a -headers $(IOS_CORE_BUILD)/include \
+		-library $(IOS_CORE_BUILD)/iphonesimulator/libwantastic.a -headers $(IOS_CORE_BUILD)/include \
+		-output $(IOS_XCFRAMEWORK)
+	rm -rf $(IOS_CORE_BUILD)
+	@for a in $(IOS_XCFRAMEWORK)/*/libwantastic.a; do lipo -info $$a; done
+	@plutil -p $(IOS_XCFRAMEWORK)/Info.plist
+
 # Go core of the Android app (docs/embed-core-contract.md §2): one
 # libwantastic.so per ABI in the :core module's jniLibs, built with the
 # NDK's clang (on macOS its x86_64 host tools run under Rosetta). Linked for
@@ -249,4 +285,4 @@ android-core:
 		echo "  $$(wc -c < $$out | tr -d ' ') bytes, LOAD alignment" $$aligns; \
 	done
 
-.PHONY: all build build-all build-iwinfo build-all-iwinfo clean run test genproto adb-test-build adb-test-run adb-live adb-wantasticd-build adb-wantasticd-update adb-wantasticd fiberagent-onu fiberagent-olt fiberagent-olt-helper fiberagent-tiny apple-core android-core
+.PHONY: all build build-all build-iwinfo build-all-iwinfo clean run test genproto adb-test-build adb-test-run adb-live adb-wantasticd-build adb-wantasticd-update adb-wantasticd fiberagent-onu fiberagent-olt fiberagent-olt-helper fiberagent-tiny apple-core ios-core android-core

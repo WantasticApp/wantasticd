@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"wantastic-agent/internal/diaglog"
+	"wantastic-agent/internal/platform/budget"
 	"wantastic-agent/internal/wusp"
 )
 
@@ -228,6 +229,9 @@ func (c *persistentDataModelCache) refreshDue(now time.Time) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	period := c.interval
+	if !now.Before(c.watchedUntil) && !budget.Current().WUSPBackgroundRefresh {
+		return false // the budget keeps unwatched refreshes off (iOS)
+	}
 	if now.Before(c.watchedUntil) && dataModelCacheWatchedRefresh < period {
 		period = dataModelCacheWatchedRefresh
 	}

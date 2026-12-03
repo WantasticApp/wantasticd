@@ -16,6 +16,7 @@ import (
 
 	"github.com/showwin/speedtest-go/speedtest"
 
+	"wantastic-agent/internal/platform/budget"
 	"wantastic-agent/internal/wusp"
 )
 
@@ -371,7 +372,7 @@ func (r *uspRuntime) runNetworkSpeedMonitor(ctx context.Context, stop <-chan str
 	initial := time.NewTimer(initialDelay)
 	defer initial.Stop()
 	check := func() {
-		if !r.networkSpeed.due() {
+		if !budget.Current().SpeedTest || !r.networkSpeed.due() {
 			return
 		}
 		testCtx, testCancel := context.WithTimeout(ctx, networkSpeedTimeout)

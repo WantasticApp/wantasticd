@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"wantastic-agent/internal/platform/budget"
 	"wantastic-agent/internal/wusp"
 	"wantastic-agent/internal/wusp/neighbors"
 )
@@ -46,7 +47,7 @@ var neighborFirstSeen = neighbors.NewFirstSeen()
 // state the OS reported.
 func (b *hostBackend) collectNeighbors(ctx context.Context, msg *wusp.Message, desktop *desktopSnapshot) {
 	platform := neighborPlatform(b.kind)
-	installed := osNeighborsSupported && platform != "" && desktopKind(b.kind)
+	installed := osNeighborsSupported && platform != "" && desktopKind(b.kind) && budget.Current().LANNeighbors
 	enabled := osFeatureEnabled(featureNeighbors)
 
 	snap := neighbors.Snapshot{Platform: platform}

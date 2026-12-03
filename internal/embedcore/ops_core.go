@@ -31,6 +31,7 @@ var coreOps = map[string]func(req map[string]json.RawMessage) []byte{
 	"version":           versionOp,
 	"claim.wait":        claimWait,
 	"config.from_claim": configFromClaim,
+	"budget":            budgetOp,
 }
 
 // opNetworkChanged is sent by the host when the system reports a new network

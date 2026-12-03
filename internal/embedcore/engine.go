@@ -17,6 +17,7 @@ import (
 	"wantastic-agent/internal/agent"
 	"wantastic-agent/internal/config"
 	"wantastic-agent/internal/device"
+	"wantastic-agent/internal/platform/budget"
 )
 
 // configFileName is the active account's configuration inside the state
@@ -68,6 +69,9 @@ var loadConfig = config.LoadFromFile
 // (it is what the core itself keeps current: account switches and settings
 // such as local access are saved there).
 func start(configJSON string, tunFD int, stateDir string) error {
+	// The memory budget (the iOS one on iOS) holds from the first tunnel:
+	// the WireGuard sizes are read when the device is created.
+	applyBudget(budget.Current())
 	s, err := core.open(configJSON, tunFD, stateDir)
 	if err != nil {
 		return err

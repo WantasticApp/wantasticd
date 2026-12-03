@@ -91,7 +91,7 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 
 	snap := &desktopSnapshot{
 		Manufacturer:    "Apple",
-		ModelName:       firstNonEmpty(p.hw.MachineName, "Mac"),
+		ModelName:       firstNonEmpty(p.hw.MachineName, appleModelName(arch)),
 		ModelNumber:     firstNonEmpty(p.hw.ModelNumber, p.hw.MachineModel, model),
 		HardwareVersion: firstNonEmpty(p.hw.MachineModel, model),
 		SoftwareVersion: osVersion,
@@ -105,7 +105,7 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 		Interfaces:      make(map[string]desktopInterface),
 	}
 	if osVersion != "" {
-		snap.Description = "macOS " + osVersion
+		snap.Description = appleOSLabel + " " + osVersion
 		if osBuild != "" {
 			snap.Description += " (" + osBuild + ")"
 		}

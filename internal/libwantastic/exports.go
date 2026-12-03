@@ -40,7 +40,6 @@ import (
 //
 //export wt_start
 func wt_start(configJSON *C.wt_cchar, tunFD C.int, stateDir *C.wt_cchar) *C.char {
-	beforeStart()
 	if err := embedcore.Start(goString(configJSON), int(tunFD), goString(stateDir)); err != nil {
 		return cJSON(map[string]string{"error": err.Error()})
 	}

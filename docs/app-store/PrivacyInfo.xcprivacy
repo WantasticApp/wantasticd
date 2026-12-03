@@ -4,8 +4,8 @@
   Privacy manifest for Wantastic for macOS (app.wantastic.mac and its packet
   tunnel extension app.wantastic.mac.tunnel).
 
-  Where it goes: add this file to BOTH targets in the Xcode project (Copy
-  Bundle Resources), so it ends up at
+  Where it goes: apple/project.yml lists this file as a resource of BOTH
+  targets (since 75baa36), so it ends up at
     Wantastic.app/Contents/Resources/PrivacyInfo.xcprivacy and
     Wantastic.app/Contents/PlugIns/<tunnel>.appex/Contents/Resources/PrivacyInfo.xcprivacy.
   Both bundles link the Go core (libwantastic.a; apple/project.yml): the
@@ -14,7 +14,8 @@
   first-party code linked statically, so it is covered by this manifest,
   not by a separate SDK manifest.
 
-  How the API list was found (3 Dec 2026, wantasticd main 3955449):
+  How the API list was found (3 Dec 2026, wantasticd main 3955449; the
+  symbol audit was re-run at 75baa36 with the same result):
     - The core was built as the extension links it
       (CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 -buildmode=c-archive
       ./internal/libwantastic) and its undefined symbols listed with nm -u.
@@ -22,8 +23,9 @@
       (file timestamp) and mach_absolute_time (system boot time). None of
       statfs, fstatfs, statvfs, fstatvfs, getattrlist* (disk space) appear.
     - The Swift sources (apple/Sources, apple/App, apple/TunnelExtension)
-      were searched: no UserDefaults, systemUptime, mach_absolute_time or
-      volume-capacity APIs today. One file-attribute call:
+      were searched: no systemUptime, mach_absolute_time or volume-capacity
+      APIs. UserDefaults: the data declaration (75baa36) only, see below.
+      One file-attribute call:
       SignIn.isSignedIn (WantasticControl/SignIn.swift) reads
       FileManager.attributesOfItem of config.conf in the App Group
       container for its size; C617.1 below covers it.
@@ -60,8 +62,10 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
-		<!-- WireGuard public key, Wantastic device ID and serial, hashed
-		     hardware ID (claim), MAC addresses of wired interfaces. -->
+		<!-- WireGuard public key, Wantastic device ID and serial, the
+		     claim's hashed device ID (a random per-install ID kept in the App
+		     Group container, internal/auth/deviceid.go; no hardware ID and no
+		     subprocess), MAC addresses of wired interfaces. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeDeviceID</string>
@@ -168,11 +172,13 @@
 		</dict>
 		<!-- User defaults: UserDefaults.standard in the app (not the
 		     extension), to remember that the 5.4 data declaration was accepted
-		     (docs/app-store/vpn-consent-screen.md, "Storage"). CA92.1 covers
-		     information only this app reads and writes. No code uses
-		     UserDefaults yet; this entry is for the consent screen. If the
-		     flag is kept in the App Group suite instead
-		     (UserDefaults(suiteName: "group.…")), replace CA92.1 with 1C8F.1.
+		     (apple/Sources/WantasticTray/DataDeclaration.swift, keys
+		     dataDeclaration.acceptedVersion and dataDeclaration.acceptedAt;
+		     docs/app-store/vpn-consent-screen.md, "Storage"). CA92.1 covers
+		     information only this app reads and writes. If the flag moves to
+		     the App Group suite, UserDefaults(suiteName: "group.…"), so the
+		     extension can check it too (an open decision in checklist.md),
+		     replace CA92.1 with 1C8F.1.
 		     If the consent screen ends up storing the flag in a file instead,
 		     delete this entry. -->
 		<dict>

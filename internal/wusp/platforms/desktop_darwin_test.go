@@ -60,14 +60,20 @@ func TestEmbeddedDesktopProbe(t *testing.T) {
 	}
 	p := newEmbeddedDesktopProbe().(*macProbe)
 	snap := p.collect(context.Background())
-	if snap.SoftwareVersion == "" || snap.ModelNumber == "" || snap.MemTotalKiB == 0 || snap.MemFreeKiB == 0 || snap.Hostname == "" {
-		t.Errorf("in-process identity or memory missing: %+v", snap)
+	if snap.SoftwareVersion == "" || snap.ModelNumber == "" || snap.Hostname == "" || snap.TimeZone == "" || len(snap.Interfaces) == 0 {
+		t.Errorf("in-process identity missing: %+v", snap)
 	}
 	if snap.SerialNumber != "" || snap.ComputerName != "" || snap.Time.Known || snap.WiFi != nil {
 		t.Errorf("fields with no in-process source were filled: %+v", snap)
 	}
-	if lo := snap.Interfaces["lo0"]; !lo.StatsKnown || lo.Stats.PacketsReceived == 0 || lo.Stats.BytesReceived == 0 {
-		t.Errorf("lo0 counters: %+v", lo)
+	// Left out because the App Store data declaration does not list them.
+	if snap.ProcessorModel != "" || snap.MemTotalKiB != 0 || snap.MemFreeKiB != 0 || snap.UptimeSeconds != 0 || len(snap.NTPServers) != 0 {
+		t.Errorf("undeclared hardware or usage fields were filled: %+v", snap)
+	}
+	for name, iface := range snap.Interfaces {
+		if iface.StatsKnown {
+			t.Errorf("%s: traffic counters filled in process: %+v", name, iface)
+		}
 	}
 
 	// The same Wi-Fi ports as networksetup, and counters that agree with

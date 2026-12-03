@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"wantastic-agent/internal/wusp"
@@ -33,8 +34,32 @@ func TestEmbeddedBackendRunsNoCommands(t *testing.T) {
 	if !errors.Is(err, wusp.ErrUSPPathUnsupported) {
 		t.Fatalf("DNS set in embedded mode: %v", err)
 	}
-	if msg, err := b.Collect(context.Background()); err != nil || msg == nil {
+	msg, err := b.Collect(context.Background())
+	if err != nil || msg == nil {
 		t.Fatalf("collect: %v", err)
+	}
+	// The LAN neighbour table is not read inside the app extension.
+	if v, ok := msg.Get(wusp.WUSPNeighborsPrefix + "Installed"); !ok || v.AsBool() {
+		t.Fatalf("neighbours installed in embedded mode: %v %v", v, ok)
+	}
+	for _, f := range msg.Fields {
+		if strings.HasPrefix(f.Path, wusp.WUSPNeighborsPrefix+"Neighbor.") {
+			t.Fatalf("embedded collect reported a LAN neighbour: %s", f.Path)
+		}
+	}
+
+	// Only what the App Store data declaration lists is sent (Catalog.swift
+	// consent.collect, docs/app-store/privacy-label.md): no processor name,
+	// memory, uptime, NTP servers or per-interface traffic counters.
+	for _, f := range msg.Fields {
+		for _, banned := range []string{
+			"Device.DeviceInfo.UpTime", "Device.DeviceInfo.MemoryStatus.", ".Processor.1.Alias",
+			"Device.Time.NTPServer", ".Stats.",
+		} {
+			if strings.Contains(f.Path, banned) {
+				t.Fatalf("embedded collect sent an undeclared field: %s", f.Path)
+			}
+		}
 	}
 
 	// The daemon's backend is unchanged.

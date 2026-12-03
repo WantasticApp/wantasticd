@@ -191,6 +191,35 @@ are two devices).
   shows the configuration and its state.
 - **Quit** stops the tunnel before the app exits.
 
+### IPv6-only (NAT64) test
+
+App Review runs apps on an IPv6-only network with NAT64/DNS64 (guideline
+2.5.5). The hub endpoint is an IPv4 literal, so the core synthesizes its
+IPv6 address from the network's NAT64 prefix (`internal/device/nat64.go`).
+To test it you need two Macs: one shares its internet as a NAT64 network,
+the other runs Wantastic on it.
+
+1. On the sharing Mac (connected by Ethernet, or any second interface):
+   System Settings › General › Sharing, then **hold Option and click the ⓘ
+   next to Internet Sharing**. With Option held the sheet shows **Create
+   NAT64 Network**; turn it on, share the connection to Wi-Fi, set a network
+   name and password, and turn Internet Sharing on. [VERIFY the exact place
+   of the Option-click on the macOS version you use; on older releases it
+   was Option-clicking "Internet Sharing" in the Sharing pane.]
+2. On the test Mac, join that Wi-Fi network and check it is IPv6-only:
+   `ipconfig getifaddr en0` prints nothing (or only a `169.254.x.x`
+   address), and `dig AAAA ipv4only.arpa +short` answers
+   `64:ff9b::c000:aa` and `64:ff9b::c000:ab` (DNS64 works).
+3. Connect Wantastic. The extension's log shows
+   `Hub <ipv4>: IPv6-only network, dialing it through NAT64 64:ff9b::/96 at
+   64:ff9b::…` (see "Logs"), the menu shows "Connected", and **Ping all
+   peers** answers.
+4. Move between the NAT64 network and a normal one with the tunnel up: the
+   log shows `Hub endpoint … -> … after the network change` and the tunnel
+   reconnects without a manual Disconnect.
+5. Check the tray's other features on the NAT64 network too (sign-in,
+   console, exit node): reviewers test everything there.
+
 ## Logs
 
 The extension (subsystem `app.wantastic.mac.tunnel`):

@@ -77,12 +77,20 @@ public enum NetworkSettingsMapper {
 
         if !s.dnsServers.isEmpty {
             let dns = NEDNSSettings(servers: s.dnsServers)
-            // [""] makes the tunnel resolvers the default for every query,
-            // matching the daemon, which puts them first in the system DNS.
-            // nil would leave them unused unless the tunnel had the default
-            // route.
+            // Split DNS: only names under the match domains (the tenant's
+            // wantastic.internal names and reverse zones) go to the tunnel
+            // resolvers; every other lookup stays with the user's own
+            // resolver. There is no [""] catch-all: with no match domains the
+            // resolvers are used only when the tunnel is the default route
+            // (an exit node), where Apple ignores matchDomains and sends all
+            // DNS through the tunnel anyway.
             let domains = s.dnsMatchDomains.filter { !$0.isEmpty }
-            dns.matchDomains = domains.isEmpty ? [""] : domains
+            dns.matchDomains = domains.isEmpty ? nil : domains
+            // NEDNSSettings appends match domains to the search list unless
+            // this is set (default false). As search domains they would turn
+            // a single-word lookup into "<word>.wantastic.internal" or
+            // "<word>.0.99.10.in-addr.arpa" and send it to the hub.
+            dns.matchDomainsNoSearch = true
             out.dnsSettings = dns
         }
 

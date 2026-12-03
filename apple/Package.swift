@@ -13,6 +13,8 @@ let package = Package(
         .library(name: "WantasticTunnel", targets: ["WantasticTunnel"]),
         .library(name: "WantasticControl", targets: ["WantasticControl"]),
         .library(name: "WantasticTray", targets: ["WantasticTray"]),
+        .library(name: "WantasticConsoleAPI", targets: ["WantasticConsoleAPI"]),
+        .library(name: "WantasticConsole", targets: ["WantasticConsole"]),
     ],
     targets: [
         .target(name: "WantasticKit"),
@@ -23,10 +25,16 @@ let package = Package(
         .target(name: "WantasticTunnel", dependencies: ["WantasticKit", "WantasticCoreC"]),
         .target(name: "WantasticControl", dependencies: ["WantasticKit"]),
         .target(name: "WantasticTray", dependencies: ["WantasticKit", "WantasticControl"]),
+        // The native console (docs/native-console-plan.md): the typed RPCs,
+        // session and cache, then the SwiftUI screens and their stores.
+        .target(name: "WantasticConsoleAPI", dependencies: ["WantasticKit"]),
+        .target(name: "WantasticConsole", dependencies: ["WantasticConsoleAPI", "WantasticKit"]),
         .testTarget(name: "WantasticKitTests", dependencies: ["WantasticKit"]),
         .testTarget(name: "WantasticTunnelTests", dependencies: ["WantasticTunnel"]),
         .testTarget(name: "WantasticControlTests", dependencies: ["WantasticControl"]),
         .testTarget(name: "WantasticTrayTests", dependencies: ["WantasticTray"]),
+        .testTarget(name: "WantasticConsoleAPITests", dependencies: ["WantasticConsoleAPI"]),
+        .testTarget(name: "WantasticConsoleTests", dependencies: ["WantasticConsole", "WantasticConsoleAPI"]),
     ]
 )
 

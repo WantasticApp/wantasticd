@@ -121,10 +121,13 @@ private func v6Routes(_ routes: [NEIPv6Route]?) -> [String] {
         #expect(ne.ipv4Settings?.subnetMasks == ["255.255.255.224"])
     }
 
-    @Test func dnsWithoutMatchDomainsAnswersEverything() throws {
+    /// No catch-all: without match domains the tunnel resolvers do not
+    /// become the default for every query.
+    @Test func dnsWithoutMatchDomainsIsNotACatchAll() throws {
         let dns = try #require(try NetworkSettingsMapper.map(json: contractExample).dnsSettings)
         #expect(dns.servers == ["10.6.85.97"])
-        #expect(dns.matchDomains == [""])
+        #expect(dns.matchDomains == nil)
+        #expect(dns.matchDomainsNoSearch)
     }
 
     @Test func dnsMatchDomains() throws {
@@ -132,6 +135,16 @@ private func v6Routes(_ routes: [NEIPv6Route]?) -> [String] {
         s.dnsMatchDomains = ["wantastic.internal", "corp.example"]
         let dns = try #require(try NetworkSettingsMapper.map(s).dnsSettings)
         #expect(dns.matchDomains == ["wantastic.internal", "corp.example"])
+    }
+
+    /// Match domains must not become search domains, or unqualified lookups
+    /// would be completed with them and sent to the hub.
+    @Test func matchDomainsAreNotSearchDomains() throws {
+        var s = try NetworkSettingsMapper.decode(contractExample)
+        s.dnsMatchDomains = ["wantastic.internal", "0.99.10.in-addr.arpa"]
+        let dns = try #require(try NetworkSettingsMapper.map(s).dnsSettings)
+        #expect(dns.matchDomainsNoSearch)
+        #expect(dns.searchDomains == nil)
     }
 
     @Test func noDNSServersMeansNoDNSSettings() throws {

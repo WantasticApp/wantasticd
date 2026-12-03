@@ -39,68 +39,103 @@ list this file builds on).
 
 ## 1. Open decisions
 
-Every owner decision this pack needs, in one place. Nothing here has been
-decided; where a recommendation is given it is only that. Several change the
-product, the label and the texts, so settle them before the rest. Other
-files point here instead of repeating the options.
+**The single list of what still needs the owner.** Other files in this pack
+point here instead of repeating the options. Where a recommendation is
+given it is only that.
 
-**What the Mac app (or the hub) sends to third parties.** Each one must be
-turned off, or disclosed in the policy, the label, the consent screen and
-the review notes (`review-notes.md` has a slot for each).
+Decided and built (Dec 2026, the owner chose the compliant option
+everywhere): the Mac app runs no speed test and does not read the LAN
+neighbour table; only names in the account's private network go to the hub
+(`dns_match_domains`, the public fallback resolver dropped); the hub's
+ipwho.is fallback and RDAP/registry lookups are removed (local database
+only, blank on a miss, no ISP/ASN); the DNS match domains are not search
+domains (`matchDomainsNoSearch`) and there is no `[""]` catch-all; the Mac
+app sends no processor name, memory, uptime, NTP servers or interface
+traffic counters, and no speed-test telemetry (an old `network-speed.json`
+is deleted at start); the native console (Wantastic window) has no link to
+the web billing or sign-up page and no App Store subscription text; WUSP
+Upload/Download stay inside the App Group container; NAT64 synthesis for the
+hub's IPv4 literal on IPv6-only networks; About → Privacy Policy, Terms of
+Service and Delete account…; the declaration text uses guideline 5.4's
+wording and has no Ask AI sentence (`DataDeclaration.currentVersion` 2).
 
-- [ ] **[OWNER] Speed test in the Mac app.** The core runs a daily automatic
-      speedtest.net test inside the extension (`privacy-label.md` mismatch 1).
-      Turn it off in embedded mode (recommended), or disclose Ookla as a
-      recipient in the policy, label and consent screen.
-- [ ] **[OWNER] LAN neighbour table on the Mac.** On by default; sends other
-      devices' IP and MAC addresses (mismatch 2). Off in embedded mode, or
-      disclose.
-- [ ] **[OWNER] DNS path.** While connected, every DNS query goes to the hub
-      and on to Cloudflare 1.1.1.1 (mismatch 5). Disclose, or send only
-      tenant names to the hub (`dns_match_domains`), or resolve upstream
+**Publication and pages.**
+
+- [ ] **[OWNER] Publish the privacy policy, terms and support pages.** Today
+      `/privacy` and `/terms` on the console are short placeholders
+      (`PublicPage.svelte`) and `/support` does not exist (`listing.md`). The
+      app's About menu and the consent screen link to
+      `https://console.wantastic.app/privacy` and `/terms`. Also choose one
+      host (`console.wantastic.app` or `wantastic.app`) and use it everywhere.
+- [ ] **[OWNER/lawyer] Privacy policy wording.** §1 says "for any purpose
+      other than providing…"; guideline 5.4 asks the policy to commit that the
+      app does not "sell, use, or disclose to third parties any data for any
+      purpose" (the consent screen now uses that sentence). Align §1, add the
+      split DNS to §4, and decide the DB-IP attribution (the "IP to City Lite"
+      database is CC BY 4.0, which asks for credit where its data is shown).
+      The lawyer's declaration draft (`ISPApp-TunnelHub/docs/legal/vpn-data-declaration.md`)
+      still has "for any other purpose" and the Ask AI sentence; bring it in
+      line with the built screen (`vpn-consent-screen.md`, version 2).
+- [ ] **[OWNER/lawyer] DNS with an exit node.** While an exit node is in
+      use the tunnel is the default route, Apple ignores `matchDomains`, and
+      every DNS query goes to the hub, which forwards non-tenant names to
+      Cloudflare's public resolver 1.1.1.1 (hub `tenant_dns.go`). The consent
+      text now says all DNS goes to our server with an exit node; decide
+      whether the policy §4/§9 and the consent must also name Cloudflare as
+      the upstream resolver, or whether the hub should resolve exit-node DNS
       without a third party.
-- [ ] **[OWNER] ipwho.is fallback on the hub** (mismatch 12). When the local
-      MaxMind lookup misses, the hub sends device public IPs to
-      `https://ipwho.is/` for a location estimate, which contradicts the
-      policy's "No data is sent" (§5.3). Remove the HTTP fallback (MMDB only,
-      blank country on a miss; recommended, a hub change), or disclose
-      ipwho.is in the policy §5.3 and §9, the label and the consent screen.
-- [ ] **[OWNER] System uptime to the hub** (`Device.DeviceInfo.UpTime` from
-      `kern.boottime`): omit in embedded mode (recommended,
-      `PrivacyInfo.xcprivacy` note) or keep and accept the risk.
+- [ ] **[OWNER] Links from the app to the full web console.** The app opens
+      the web console (tray "Open console", "Log in in browser…", the
+      window's "Open in browser" for Topology/Exit nodes/Local access/Access
+      control, "Edit in browser" on Account). The web console itself has a
+      Billing page and a sign-up page with paid plans and Stripe checkout.
+      The app never links to those pages directly (no `WebPage.billing` or
+      `.register`), but a reviewer can reach them in the browser. Accept
+      (common for multiplatform services, 3.1.3(b)), or hide Billing/upgrade
+      in the web console for sessions started from the app (hub change).
 
-**Consent screen.**
+**Account and data.**
 
+- [ ] **[OWNER] Phone number at sign-up.** Required today (`compliance-gaps.md`
+      #2). Make it optional, or write down the anti-abuse reason for 5.1.1(v);
+      the demo account must have its phone verified already.
+- [ ] **[OWNER/lawyer] Phone number, payment info, purchase history** in the
+      privacy label (`privacy-label.md` §2).
 - [ ] **[OWNER] Re-showing the declaration after a text change**
-      (`vpn-consent-screen.md` rule 8, known gap). Acceptance lives in the
-      app's `UserDefaults.standard`; after a raise of
-      `DataDeclaration.currentVersion` the System Settings VPN switch can
-      start the extension before the app shows the new text. (a) Accept the
-      gap (it only matters after the first raise), or (b) move the flag to the
-      App Group suite (`1C8F.1` instead of `CA92.1` in the manifest) and make
-      `startTunnel` refuse while the accepted version is behind.
-- [ ] **[OWNER/lawyer] Ask AI sentence** on the Mac consent screen ("Ask AI
-      is optional…"): keep it (the built screen does; the legal draft prefers
-      it) or drop it from the Mac version (`vpn-consent-screen.md`).
+      (`vpn-consent-screen.md` rule 8). The text changed, so
+      `DataDeclaration.currentVersion` is now 2: Macs that accepted version 1
+      see the new text on the next app launch, but until then the System
+      Settings VPN switch can still start the tunnel. (a) Accept the gap
+      (nothing has shipped through the store, so it only touches test
+      installs), or (b) move the flag to the App Group suite (`1C8F.1`
+      instead of `CA92.1`) and make `startTunnel` refuse while it is behind.
+      If you would rather not re-show the text on test Macs, set
+      `currentVersion` back to 1 (one line).
+- [ ] **[OWNER] Split DNS on Android.** The Mac mapper's `[""]` fallback is
+      dropped (no catch-all; `matchDomainsNoSearch = true`). Android's
+      embedded core is unchanged (all DNS to the hub, then 1.1.1.1): decide
+      whether the Play build gets the same split.
+- [ ] **[OWNER] Interface MAC addresses.** The Mac app still sends each
+      interface's MAC address (declared in the consent text and label as
+      Device ID). Keep (the hub can match this Mac to the LAN hosts its
+      routers see) or omit in embedded mode for data minimisation.
 
 **Store and business.**
 
 - [ ] **[OWNER] Guideline 3.1.3: how the app relates to paid plans.** Plans
-      are sold on the website (Stripe); the app has no in-app purchase.
-      Options:
-      a) **3.1.3(f) free stand-alone companion** to a paid web service: no
-         purchasing in the app and no call to action to buy outside it. The
-         listing (`listing.md`) and the tray already say nothing about
-         plans. Risk: the tray's "Open console" leads to a site with billing
-         pages; reviewers have accepted this pattern for other companion
-         apps but it is their call.
-      b) Add Apple in-app purchase for the plans (large work; changes the
-         policy §5.2, terms, label rows for purchases).
-      c) In the **US storefront only**, Apple's guidelines were changed in
-         2025 to allow buttons and links to outside purchases. [VERIFY the
-         current wording of 3.1.1(a)/3.1.3 before relying on it.]
-      Recommended: (a) for 1.0. Fill the sentence in `review-notes.md`
-      ("Account and purchases") to match.
+      are sold on the website (Stripe); the app has no in-app purchase and no
+      purchase link. 3.1.3(f) (free stand-alone companion) lists only VoIP,
+      cloud storage, email and web hosting, so it does not name a VPN; the
+      stronger argument is that the app unlocks nothing in-app, plan limits
+      are enforced on the server, free accounts work fully, and the app has
+      no call to action to buy (3.1.1(a) and 3.1.3 allow outside-purchase
+      links only in the US storefront; keep any "upgrade" wording out of the
+      app elsewhere). The native console's Billing page is read-only (plan,
+      status, renewal/trial dates), has no "Open in browser", and the window
+      has no "Create an account" link (the web sign-up page has the plan
+      picker and checkout); `billingNeverLinksToAPurchasePage` guards it. Remaining risk: if paid plans unlock features used in
+      the app, 3.1.1/3.1.3(b) may ask for in-app purchase. Fill the sentence
+      in `review-notes.md` ("Account and purchases") to match.
 - [ ] **[OWNER] Territories.** Exclude at least **China mainland** (VPN apps
       need a government licence there; 5.4 requires licence details in the
       review notes for any such territory you keep). Ask the lawyer about
@@ -112,13 +147,8 @@ the review notes (`review-notes.md` has a slot for each).
 - [ ] **[OWNER/export counsel] Export classification** (section 6):
       mass-market treatment (5D992.c, EAR §740.17(b)(1)) or a CCATS, and
       whether any BIS report is still owed (see the [VERIFY] in section 6).
-- [ ] **[OWNER] Privacy policy host.** `console.wantastic.app/privacy` (this
-      pack and the built consent screen) or `wantastic.app/privacy` (legal
-      drafts). One URL everywhere.
 - [ ] **[OWNER] Copyright line** "2026 Wantastic LLC" vs `LICENSE`
       "Copyright (c) 2026 ISPApp" (`listing.md`).
-- [ ] **[OWNER/lawyer] Phone number, payment info, purchase history** in the
-      privacy label (`privacy-label.md` §2).
 - [ ] **[OWNER] Version number** for the store: `apple/project.yml` sets
       `MARKETING_VERSION` 1.0.0. Confirm, or follow the wantasticd version
       (`1.0.10x`). `CFBundleShortVersionString` must only go up afterwards.
@@ -144,21 +174,36 @@ From `compliance-gaps.md`, with what this pack found added.
 - [x] **[ENG] 5.4 data declaration screen** (`vpn-consent-screen.md`):
       before any configuration, sign-in or network request; reachable from
       About. (gap #5) Built in `DataDeclaration.swift` (`75baa36`).
-- [ ] **[ENG]** Update the declaration text (all five languages,
-      `Catalog.swift` `consent.*`) for whichever flows section 1 keeps, and
-      raise `DataDeclaration.currentVersion` if it is changed after a build
-      has shipped.
-- [ ] **[ENG] Account deletion.** Guideline 5.1.1(v) requires in-app
-      deletion for apps that **support account creation**. The Mac app
-      creates no account (sign-up is on the web), so the rule may not bind it
-      strictly, but the legal drafts promise in-app deletion and reviewers
-      often ask. Minimum: a "Delete account…" item that opens the console's
-      deletion page, plus real server-side erasure. (gap #1)
-- [ ] **[ENG] Phone number** optional or justified at sign-up. (gap #2)
-- [ ] **[ENG] Ask AI consent** in the console. (gap #3; console, but the
-      policy and the consent screen promise it.)
-- [ ] **[ENG] Policy and terms links in the app**: About submenu items for
-      "Privacy Policy" and "Terms of Service". (gap #10)
+- [x] **[ENG]** Declaration text updated in all five languages
+      (`Catalog.swift` `consent.*`, `vpn-consent-screen.md`): guideline 5.4's
+      sentence, the split DNS and the exit-node exception, the Mac's
+      model/time zone/interfaces with their IP and MAC addresses (exactly what
+      the extension sends), no Ask AI paragraph;
+      `DataDeclaration.currentVersion` 2 (not raised again: version 2 has not
+      shipped).
+- [x] **[ENG] Native console disclosed** (`review-notes.md`, `listing.md`,
+      `privacy-label.md` D16 to D19): in-app email/password/2FA sign-in,
+      Overview, Devices, Account with Delete account, read-only Billing.
+      4.8: the window signs in only with Wantastic's own accounts (no
+      third-party or social login in the app), so Sign in with Apple is not
+      required; re-check if the browser sign-in ("Log in in browser…") ever
+      offers Google or another identity provider, since the app starts that
+      flow [OWNER: confirm which Auth0 connections are enabled].
+      5.1.1(v): the app offers no account creation; deletion is in the app
+      (About → Delete account…, Account → Delete account…).
+- [x] **[ENG] Account deletion.** About → "Delete account…" opens the native
+      console's Account page (Delete account) when the console is signed in,
+      otherwise the web console's Accounts → Profile page. Server-side
+      erasure exists (hub `47cefb12`, branch `wantastic.app`; **not deployed**
+      as far as this pack can tell: deploy hub and portal before submitting).
+      (gap #1)
+- [ ] **[ENG] Phone number** optional or justified at sign-up (section 1).
+      (gap #2)
+- [ ] **[ENG] Ask AI consent** in the console. (gap #3; the Mac app has no
+      Ask AI and its consent screen no longer mentions it, but the policy
+      promises the consent step.)
+- [x] **[ENG] Policy and terms links in the app**: About → "Privacy Policy"
+      and "Terms of Service". (gap #10)
 - [ ] **[ENG] Publish the full privacy policy and terms** at the chosen URLs;
       today `/privacy` and `/terms` on the console show short placeholders
       (`PublicPage.svelte`).
@@ -169,11 +214,25 @@ From `compliance-gaps.md`, with what this pack found added.
       (gVisor and gRPC are Apache-2.0, which requires the notices; the MIT
       and BSD ones need their copyright lines). Add an "Acknowledgements"
       item under About or a file in the bundle.
-- [ ] **[ENG] Implement whatever section 1 decided** for the speed test,
-      neighbour table, DNS, ipwho.is (hub), uptime and the consent re-show,
-      then re-run the symbol audit and update `privacy-label.md`,
-      `PrivacyInfo.xcprivacy` and the slots in `review-notes.md`. (Device ID:
-      done in `75baa36`, no decision left.)
+- [x] **[ENG] Speed test, neighbour table, DNS, ipwho.is (hub)**
+      implemented as decided; `privacy-label.md`, `PrivacyInfo.xcprivacy`
+      (no Performance Data) and `review-notes.md` updated. Also built: no
+      uptime/CPU/memory/counters from the extension, stale speed-test cache
+      deleted, hub RDAP removed. Left: the consent re-show (section 1), and
+      re-running the symbol audit on the next archive.
+- [x] **[ENG] Transfers stay in the container (2.5.2).** In the app
+      extension every WUSP Upload/Download path must resolve inside the App
+      Group state directory; others are refused before anything is read,
+      written or fetched (`internal/agent/usp.go` `checkTransferPath`,
+      `TestEmbeddedTransfersStayInContainer`).
+- [x] **[ENG] Dormant code left out of the App Store core.** The ONU SDK's
+      `/dev/mem` C code is built on Linux only (no `xpon_*` symbols on
+      macOS/iOS), and `make apple-core` / `ios-core` build with
+      `-tags embedcore_apple`, which drops the macOS account tools
+      (`osusers_darwin.go`). The self-update and modem packages are still
+      linked (inert in the extension: no self-update when embedded, no modem
+      on a Mac); tagging them out needs stubs across `internal/agent` and
+      `internal/wusp/platforms` and was left as too risky for this pass.
 
 ## 3. Certificates, identifiers, profiles
 
@@ -346,15 +405,13 @@ see `apple/RUNNING.md`), on the Mac that holds the distribution keys.
   - [ ] Wi-Fi ↔ Ethernet switch, sleep and wake, reboot with the VPN on;
   - [ ] **IPv6-only network (NAT64), guideline 2.5.5**: "Apps must be
         fully functional on IPv6-only networks" applies to all apps, Mac
-        included. **[ENG]** The hub endpoint is an IPv4 literal
-        (`tunnel_remote_address` in `embed-core-contract.md` §8), and Go
-        dials a literal without NAT64 synthesis; nothing in the core
-        synthesizes `64:ff9b::/96` or an RFC 7050 (`ipv4only.arpa`) prefix
-        today (only its fallback DNS list alternates IPv4 and IPv6). Either
-        give the hub endpoint a hostname with an AAAA path, or synthesize the
-        NAT64 address before dialing, then test: macOS Internet Sharing has a
-        "Create NAT64 Network" option (hold Option when opening Sharing;
-        [VERIFY] on the current macOS). Otherwise the review can fail at
+        included. **[ENG, built]** The hub endpoint is an IPv4 literal; with
+        no IPv4 route the embedded core discovers the network's NAT64 prefix
+        (RFC 7050, `ipv4only.arpa`) and dials the hub at the synthesized
+        IPv6 address (RFC 6052), also after a move between networks
+        (`internal/device/nat64.go`; unit-tested with a fake resolver, not
+        yet on a real NAT64 network). Test it as `apple/RUNNING.md`
+        "IPv6-only (NAT64) test" describes, otherwise the review can fail at
         "could not connect";
   - [ ] App Group container used by both processes; no permission prompts
         other than the VPN one (and the local network one if section 4

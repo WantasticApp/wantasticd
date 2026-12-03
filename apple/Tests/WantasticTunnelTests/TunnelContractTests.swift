@@ -174,13 +174,14 @@ private func v6Routes(_ routes: [NEIPv6Route]?) -> [String] {
 }
 
 @Suite struct NetworkSettingsMapperContractTests {
-    /// Blank match domains are dropped; only blanks means "answer everything".
+    /// Blank match domains are dropped; only blanks never becomes the
+    /// [""] catch-all that would send every lookup to the hub.
     @Test func blankMatchDomainsAreDropped() throws {
         var s = try NetworkSettingsMapper.decode(contractExample)
         s.dnsMatchDomains = ["", "corp.example"]
         #expect(try NetworkSettingsMapper.map(s).dnsSettings?.matchDomains == ["corp.example"])
         s.dnsMatchDomains = [""]
-        #expect(try NetworkSettingsMapper.map(s).dnsSettings?.matchDomains == [""])
+        #expect(try NetworkSettingsMapper.map(s).dnsSettings?.matchDomains == nil)
     }
 
     /// With the default route off, an IPv6 address gets its routes and no

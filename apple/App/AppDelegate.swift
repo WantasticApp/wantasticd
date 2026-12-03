@@ -1,5 +1,6 @@
 import AppKit
 import os
+import WantasticConsole
 import WantasticControl
 import WantasticTray
 import WantasticTunnel
@@ -14,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tray: TrayMenu?
     private var waiter: ClaimWaiter?
     private var declaration: DataDeclarationWindow?
+    private var console: ConsoleWindowController?
     private let logger = Logger(subsystem: "app.wantastic.mac", category: "app")
 
     static func main() {
@@ -52,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stateDir.map { !SignIn.isSignedIn(stateDir: $0) } ?? true
         })
         let tray = TrayMenu(controller: controller)
+        tray.openConsoleWindow = { [weak self] in self?.showConsole() }
+        tray.openAccountDeletion = { [weak self] in self?.showConsoleAccount() ?? false }
         self.controller = controller
         self.tray = tray
         signInIfNeeded(controller)
@@ -60,6 +64,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         waiter?.cancel()
+    }
+
+    /// The Dock icon (shown while the console window is open) reopens it.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if console != nil, !flag { showConsole() }
+        return true
+    }
+
+    /// "Open Wantastic…": the native console window, in the tray's language.
+    private func showConsole() {
+        guard DataDeclaration.isAccepted() else { return }
+        if console == nil {
+            let strings = ConsoleStrings(TrayStrings.current.language)
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+            console = ConsoleWindowController(strings: strings) { [weak self] in
+                ConsoleSession(services: .live(appVersion: version), strings: strings, host: self)
+            }
+        }
+        console?.show()
+    }
+
+    /// About › "Delete account…": the native console's Account page, where
+    /// the account is deleted, when the console is signed in. Otherwise
+    /// false, and the tray opens the web console's account page.
+    private func showConsoleAccount() -> Bool {
+        guard DataDeclaration.isAccepted(), ConsoleSession.hasStoredSession() else { return false }
+        showConsole()
+        console?.show(section: .account)
+        return true
     }
 
     /// With no account configuration in the App Group container, does what
@@ -115,5 +148,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // same configuration.
             logger.error("first start: \(error.localizedDescription, privacy: .public)")
         }
+    }
+}
+
+// MARK: - The console window's view of this Mac
+
+extension AppDelegate: ConsoleHost {
+    /// This Mac's device key while its tunnel is signed in to an account.
+    var thisMacPublicKey: String? {
+        guard let stateDir = try? TunnelConfiguration.stateDirectory(), SignIn.isSignedIn(stateDir: stateDir) else {
+            return nil
+        }
+        if let key = controller?.status?.pubKey, !key.isEmpty { return key }
+        // The tunnel is down: the device key is the claim key it signed in with.
+        let file = stateDir.appendingPathComponent(SignIn.keyFileName)
+        guard let data = try? Data(contentsOf: file), let key = try? JSONDecoder().decode(ClaimKey.self, from: data) else {
+            return nil
+        }
+        return key.publicKey.isEmpty ? nil : key.publicKey
+    }
+
+    /// The console account this Mac belonged to was deleted: its device key
+    /// is revoked on every hub, so the tunnel can never work again.
+    /// Disconnect, remove the account configuration and the revoked key, and
+    /// return the tray to "Log in" (a new claim key is made).
+    func tunnelAccountDeleted() async {
+        guard let controller else { return }
+        logger.info("console account deleted; signing this Mac's tunnel out")
+        await controller.disconnectAndWait()
+        if let stateDir = try? TunnelConfiguration.stateDirectory() {
+            for name in [SignIn.configFileName, SignIn.keyFileName] {
+                try? FileManager.default.removeItem(at: stateDir.appendingPathComponent(name))
+            }
+        }
+        signInIfNeeded(controller)
+    }
+
+    func open(_ url: URL) {
+        NSWorkspace.shared.open(url)
     }
 }

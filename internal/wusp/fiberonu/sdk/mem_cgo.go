@@ -1,4 +1,8 @@
-//go:build cgo
+//go:build cgo && linux
+
+// The ONU SDK maps the PON MAC's registers from /dev/mem, which only the
+// Linux fiber ONUs have. Elsewhere (the macOS and iOS app's core included)
+// mem_stub.go stands in, so no xpon_* C code is linked.
 
 package sdk
 

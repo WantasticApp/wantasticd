@@ -126,8 +126,14 @@ func (a *Agent) Start(ctx context.Context) error {
 	if autoUpdate {
 		workerCount++
 	}
+	// The daily public speed test (speedtest.net) is a third-party service:
+	// the macOS App Store app does not run it (guideline 5.4 / 5.2.2).
+	speedTest := a.usp != nil && !device.Embedded()
 	if a.usp != nil {
-		workerCount += 2
+		workerCount++
+	}
+	if speedTest {
+		workerCount++
 	}
 	a.wg.Add(workerCount)
 
@@ -137,6 +143,8 @@ func (a *Agent) Start(ctx context.Context) error {
 
 	if a.usp != nil {
 		go a.runWUSPInit(workerCtx)
+	}
+	if speedTest {
 		go a.runNetworkSpeedMonitor(workerCtx)
 	}
 	if localAccess {

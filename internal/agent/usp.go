@@ -108,7 +108,12 @@ type uspRuntime struct {
 	softwareVersion        string
 	httpClient             *http.Client
 	transferDir            string
-	stats                  uspRuntimeStats
+	// transferRoot confines every local path an Upload or Download reads or
+	// writes; empty (the daemon) leaves them unconfined. Inside the macOS
+	// App Store app extension it is the App Group state directory
+	// (guideline 2.5.2: no reading or writing outside the container).
+	transferRoot string
+	stats        uspRuntimeStats
 
 	nextID  atomic.Uint64
 	pending sync.Map // map[uint64]chan wusp.USPAgentResponse
@@ -298,8 +303,7 @@ func newUSPRuntime(cfg *config.Config, transport uspTransport, softwareVersion s
 	// subprocesses.
 	backendOptions.Embedded = device.Embedded()
 	backend := platforms.NewBackend(backendOptions)
-	networkSpeed := newNetworkSpeedManager(auth.PersistentFilePath("network-speed.json"))
-	var telemetryBackend wusp.DataBackend = &networkTelemetryBackend{backend: backend, speed: networkSpeed}
+	telemetryBackend, networkSpeed := newTelemetryBackend(backend, device.Embedded(), auth.PersistentFilePath("network-speed.json"))
 	if exit, ok := transport.(exitNodeController); ok {
 		telemetryBackend = &exitNodeBackend{backend: telemetryBackend, exit: exit}
 	}
@@ -328,6 +332,10 @@ func newUSPRuntime(cfg *config.Config, transport uspTransport, softwareVersion s
 		controlReplay:          make(map[uspControlReplayKey]*uspControlReplayEntry),
 		initReady:              make(chan struct{}),
 		warmupDone:             make(chan struct{}),
+	}
+	if device.Embedded() {
+		runtime.transferRoot = auth.PersistentDir()
+		runtime.transferDir = filepath.Join(runtime.transferRoot, "wusp-transfers")
 	}
 	runtime.agent = wusp.NewUSPAgent(wusp.USPAgentOptions{
 		Collector:       cachedBackend,
@@ -1664,6 +1672,9 @@ func (r *uspRuntime) localUpload(req wusp.USPTransferRequest) (wusp.USPTransferR
 	if targetPath == "" {
 		targetPath = filepath.Join(r.transferDirectory(), sanitizeTransferName(req.Path)+".upload")
 	}
+	if err := r.checkTransferPath(targetPath); err != nil {
+		return wusp.USPTransferResult{}, err
+	}
 	body, err := r.uploadBody(req)
 	if err != nil {
 		return wusp.USPTransferResult{}, err
@@ -1685,6 +1696,14 @@ func (r *uspRuntime) localUpload(req wusp.USPTransferRequest) (wusp.USPTransferR
 }
 
 func (r *uspRuntime) httpDownload(ctx context.Context, req wusp.USPTransferRequest) (wusp.USPTransferResult, error) {
+	targetPath := firstNonEmpty(strings.TrimSpace(req.Filename), req.Metadata[wusp.TransferMetadataDestination])
+	if targetPath == "" {
+		targetPath = filepath.Join(r.transferDirectory(), sanitizeTransferName(req.Path)+".download")
+	}
+	// Before anything is fetched.
+	if err := r.checkTransferPath(targetPath); err != nil {
+		return wusp.USPTransferResult{}, err
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URI, nil)
 	if err != nil {
 		return wusp.USPTransferResult{}, err
@@ -1699,10 +1718,6 @@ func (r *uspRuntime) httpDownload(ctx context.Context, req wusp.USPTransferReque
 		return wusp.USPTransferResult{}, fmt.Errorf("http download failed: %s", resp.Status)
 	}
 
-	targetPath := firstNonEmpty(strings.TrimSpace(req.Filename), req.Metadata[wusp.TransferMetadataDestination])
-	if targetPath == "" {
-		targetPath = filepath.Join(r.transferDirectory(), sanitizeTransferName(req.Path)+".download")
-	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return wusp.USPTransferResult{}, err
 	}
@@ -1732,6 +1747,9 @@ func (r *uspRuntime) localDownload(req wusp.USPTransferRequest) (wusp.USPTransfe
 	if sourcePath == "" {
 		return wusp.USPTransferResult{}, fmt.Errorf("local download source not provided")
 	}
+	if err := r.checkTransferPath(sourcePath); err != nil {
+		return wusp.USPTransferResult{}, err
+	}
 
 	info, err := os.Stat(sourcePath)
 	if err != nil {
@@ -1740,6 +1758,9 @@ func (r *uspRuntime) localDownload(req wusp.USPTransferRequest) (wusp.USPTransfe
 
 	destination := strings.TrimSpace(req.Metadata[wusp.TransferMetadataDestination])
 	if destination != "" && filepath.Clean(destination) != filepath.Clean(sourcePath) {
+		if err := r.checkTransferPath(destination); err != nil {
+			return wusp.USPTransferResult{}, err
+		}
 		if err := copyFile(sourcePath, destination); err != nil {
 			return wusp.USPTransferResult{}, err
 		}
@@ -1772,6 +1793,9 @@ func (r *uspRuntime) uploadBody(req wusp.USPTransferRequest) ([]byte, error) {
 	if sourcePath == "" {
 		return nil, errors.New("upload payload or source file required")
 	}
+	if err := r.checkTransferPath(sourcePath); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(sourcePath)
 	if err != nil {
 		return nil, err
@@ -1793,6 +1817,74 @@ func instanceTempDir(base string) string {
 		return base
 	}
 	return filepath.Join(base, name)
+}
+
+// errTransferOutsideContainer refuses an Upload or Download path outside
+// transferRoot.
+var errTransferOutsideContainer = errors.New("the macOS app reads and writes transfer files only inside its own container")
+
+// checkTransferPath refuses path when transferRoot is set and path, with
+// every symlink resolved, is not inside it. Without transferRoot (the
+// daemon) every path is allowed, as before.
+func (r *uspRuntime) checkTransferPath(path string) error {
+	if r == nil || strings.TrimSpace(r.transferRoot) == "" {
+		return nil
+	}
+	if !pathWithin(r.transferRoot, path) {
+		return fmt.Errorf("%w: %s", errTransferOutsideContainer, path)
+	}
+	return nil
+}
+
+// pathWithin reports whether path is root or inside it once both are
+// absolute, cleaned and have the symlinks of their existing part resolved,
+// so neither "..", a relative path nor a symlink inside root leads out.
+func pathWithin(root, path string) bool {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(path) == "" {
+		return false
+	}
+	resolvedRoot, err := resolveExisting(root)
+	if err != nil {
+		return false
+	}
+	resolved, err := resolveExisting(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolved)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolveExisting makes path absolute and resolves the symlinks of its
+// longest existing prefix; the part that does not exist yet is appended
+// unchanged (it cannot hold a symlink).
+func resolveExisting(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	var rest []string
+	current := abs
+	for {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			for i := len(rest) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, rest[i])
+			}
+			return resolved, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return abs, nil
+		}
+		rest = append(rest, filepath.Base(current))
+		current = parent
+	}
 }
 
 func (r *uspRuntime) transferDirectory() string {

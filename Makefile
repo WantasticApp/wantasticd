@@ -185,6 +185,9 @@ fiberagent-tiny: bin/tinygo-lib/libatomic64.a
 APPLE_CORE_DIR=apple/core
 APPLE_MACOS_MIN=14.0
 APPLE_CORE_LDFLAGS="-X wantastic-agent/pkg/version.Version=$(VERSION) -X wantastic-agent/pkg/version.Commit=$(COMMIT) -X wantastic-agent/pkg/version.BuildDate=$(DATE)"
+# embedcore_apple leaves out code the App Store app's core never runs (the
+# macOS account tools; internal/wusp/platforms/osusers_*.go).
+APPLE_CORE_TAGS=embedcore_apple
 
 apple-core:
 	@mkdir -p $(APPLE_CORE_DIR)
@@ -193,7 +196,7 @@ apple-core:
 		CGO_ENABLED=1 GOOS=darwin GOARCH=$$arch MACOSX_DEPLOYMENT_TARGET=$(APPLE_MACOS_MIN) \
 			CGO_CFLAGS="-O2 -mmacosx-version-min=$(APPLE_MACOS_MIN)" \
 			CGO_LDFLAGS="-mmacosx-version-min=$(APPLE_MACOS_MIN)" \
-			$(GOCMD) build -buildmode=c-archive -trimpath -ldflags=$(APPLE_CORE_LDFLAGS) \
+			$(GOCMD) build -buildmode=c-archive -trimpath -tags $(APPLE_CORE_TAGS) -ldflags=$(APPLE_CORE_LDFLAGS) \
 			-o $(APPLE_CORE_DIR)/libwantastic-$$arch.a ./internal/libwantastic || exit 1; \
 	done
 	lipo -create -output $(APPLE_CORE_DIR)/libwantastic.a \
@@ -223,7 +226,7 @@ ios-core:
 		echo "Building $$out/libwantastic.a for ios/$$goarch ($$sdk)"; \
 		CGO_ENABLED=1 GOOS=ios GOARCH=$$goarch CC="$$(xcrun --sdk $$sdk -f clang) $$flags" \
 			CGO_CFLAGS="-O2 $$flags" CGO_LDFLAGS="$$flags" \
-			$(GOCMD) build -buildmode=c-archive -trimpath -ldflags=$(APPLE_CORE_LDFLAGS) \
+			$(GOCMD) build -buildmode=c-archive -trimpath -tags $(APPLE_CORE_TAGS) -ldflags=$(APPLE_CORE_LDFLAGS) \
 			-o $$out/libwantastic.a ./internal/libwantastic; \
 	done
 	@mkdir -p $(IOS_CORE_BUILD)/iphonesimulator $(IOS_CORE_BUILD)/include

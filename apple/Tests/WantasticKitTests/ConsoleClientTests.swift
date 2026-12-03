@@ -49,6 +49,7 @@ private func runConsole(toClient: Pipe, fromClient: Pipe) async throws {
     let hello = object(try await fromClient.pop())
     let clientKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: Data(base64Encoded: hello["client_public_key"] as! String)!)
     var cipher = SessionCipher(sharedSecret: try server.sharedSecretFromKeyAgreement(with: clientKey), sessionID: "s-1")
+    await toClient.push(json(["type": "key_exchange_complete", "success": true]))
     while true {
         let frame = object(try await fromClient.pop())
         let request = object(String(decoding: try cipher.open(frame["ciphertext"] as! String), as: UTF8.self))

@@ -7,12 +7,15 @@ action to purchase or otherwise use the service". Text from
 English binding), in the tray's five languages (`supportedLanguages` in
 `apple/Sources/WantasticTray/Strings.swift`: en, fr, ar, es, de).
 
-Status: **built** (wantasticd `75baa36`), with the v0.1 English text and the
-four translations below:
+Status: **built** (wantasticd `75baa36`); text **version 2** (Dec 2026,
+`DataDeclaration.currentVersion = 2`) after the owner chose the compliant
+option for every flow: guideline 5.4's own sentence, the split DNS, the
+Mac's model, time zone and interfaces named, and no Ask AI paragraph (the
+Mac app has no Ask AI). English and the four translations below:
 
 - `apple/Sources/WantasticTray/DataDeclaration.swift`: the window
   (`DataDeclarationWindow`, modes `.firstUse` and `.review`) and the stored
-  acceptance (`DataDeclaration`, `currentVersion = 1`).
+  acceptance (`DataDeclaration`, `currentVersion = 2`).
 - `apple/App/AppDelegate.swift`: on launch, until the declaration is
   accepted, only the window exists: no menu-bar item, no claim key, login QR
   code or network request, no VPN configuration. Closing it quits.
@@ -23,10 +26,8 @@ four translations below:
 
 Differences from this spec: no optional "Quit" button (rule 4 allows that),
 and the VPN configuration is created on the first Connect or the first
-start after sign-in, not right after Continue (rule 1 is still met). The
-text still has to change if the owner keeps any flow from "The text does not
-yet match what the Mac app does" below; rule 8 has a known gap (see there).
-This file stays the spec for later changes.
+start after sign-in, not right after Continue (rule 1 is still met). Rule 8
+has a known gap (see there). This file stays the spec for later changes.
 
 ## Behaviour
 
@@ -46,8 +47,8 @@ This file stays the spec for later changes.
 2. **Its own window.** A normal titled `NSWindow`, centred, not a menu item,
    alert sheet or tooltip; Wantastic is a menu-bar app, so call
    `NSApp.activate` and bring the window to the front. Title bar: "Wantastic".
-3. **Content, in this order:** the heading, the four paragraphs (bold lead-ins
-   as shown), then two buttons:
+3. **Content, in this order:** the heading, the three paragraphs (bold
+   lead-ins as shown), then two buttons:
    - **Read the Privacy Policy**: opens
      `https://console.wantastic.app/privacy` in the default browser
      (`NSWorkspace.shared.open`). The window stays open.
@@ -81,7 +82,8 @@ This file stays the spec for later changes.
    in the app's own `UserDefaults.standard`, which the extension cannot
    read, so the tunnel can reconnect before the new text was shown. It does
    not matter on first install (no configuration exists before Continue) or
-   while `currentVersion` stays 1. Options (open decision in `checklist.md`):
+   before the first raise. Version 2 is the first raise (test installs
+   only; nothing has shipped through the store). Options (open decision in `checklist.md`):
    (a) accept the gap and state it; (b) keep the acceptance in the App Group
    suite (`UserDefaults(suiteName:)`, reason `1C8F.1` instead of `CA92.1`
    in `PrivacyInfo.xcprivacy`) and make the extension's `startTunnel` fail
@@ -130,7 +132,6 @@ at once (`CatalogParityTests` checks that every language has every key):
 | `consent.collect` | paragraph 1 (bold lead-in included as its own key `consent.collect.lead`) |
 | `consent.traffic` | paragraph 2 (+ `consent.traffic.lead`) |
 | `consent.use` | paragraph 3 (+ `consent.use.lead`, the bold first sentence) |
-| `consent.askai` | paragraph 4 |
 | `consent.policy` | policy button |
 | `consent.continue` | continue button |
 | `consent.close` | close button (re-opened from About) |
@@ -141,17 +142,16 @@ at once (`CatalogParityTests` checks that every language has every key):
 
 > **Your data and Wantastic**
 >
-> **We collect:** your account details (email, name, phone number); billing status; device details (name, OS, public keys, private network address); the public IP address you connect from, connection times and traffic amounts; and, for network equipment you choose to manage, device status and telemetry, which can include location.
+> **We collect:** your account details (email, name, phone number); billing status; device details (name, model, OS, time zone, network interfaces and their IP and hardware (MAC) addresses, public keys, private network address); the public IP address you connect from, connection times and traffic amounts; and, for network equipment you choose to manage, device status and telemetry, which can include location.
 >
-> **How traffic moves:** your devices connect directly when possible. Otherwise our server relays your encrypted traffic. It is decrypted only in memory to forward it, and never inspected, logged or stored.
+> **How traffic moves:** your devices connect directly when possible. Otherwise our server relays your encrypted traffic. It is decrypted only in memory to forward it, and never inspected, logged or stored. Our server resolves only the names in your private network; all your other DNS lookups stay with your usual resolver. While you use an exit node, all your DNS lookups go through the tunnel to our server, which resolves them for you.
 >
-> **We use data only to run, secure and support your private network.** We do not sell, use, or disclose to third parties any data for any other purpose. No ads, no tracking.
->
-> Ask AI is optional and asks before sending data.
+> **We use data only to run, secure and support your private network.** We do not sell, use, or disclose to third parties any data for any purpose. No ads, no tracking.
 >
 > [Read the Privacy Policy]   [Continue]
 
-129 words with heading and buttons (the legal target is 150 or fewer).
+About 150 words with heading and buttons (the legal target is 150 or
+fewer). The fourth sentence is guideline 5.4's own wording, word for word.
 Re-opened from About: [Read the Privacy Policy] [Close]. About menu item:
 "Your data and Wantastic…".
 
@@ -159,13 +159,11 @@ Re-opened from About: [Read the Privacy Policy] [Close]. About menu item:
 
 > **Vos données et Wantastic**
 >
-> **Nous collectons :** les informations de votre compte (adresse e-mail, nom, numéro de téléphone) ; l’état de votre facturation ; les informations de vos appareils (nom, système d’exploitation, clés publiques, adresse sur le réseau privé) ; l’adresse IP publique depuis laquelle vous vous connectez, les heures de connexion et les volumes de trafic ; et, pour les équipements réseau que vous choisissez de gérer, leur état et leur télémétrie, qui peuvent inclure leur position.
+> **Nous collectons :** les informations de votre compte (adresse e-mail, nom, numéro de téléphone) ; l’état de votre facturation ; les informations de vos appareils (nom, modèle, système d’exploitation, fuseau horaire, interfaces réseau et leurs adresses IP et matérielles (MAC), clés publiques, adresse sur le réseau privé) ; l’adresse IP publique depuis laquelle vous vous connectez, les heures de connexion et les volumes de trafic ; et, pour les équipements réseau que vous choisissez de gérer, leur état et leur télémétrie, qui peuvent inclure leur position.
 >
-> **Comment circule le trafic :** vos appareils se connectent directement quand c’est possible. Sinon, notre serveur relaie votre trafic chiffré. Il n’est déchiffré qu’en mémoire, pour être transmis, et n’est jamais inspecté, journalisé ni conservé.
+> **Comment circule le trafic :** vos appareils se connectent directement quand c’est possible. Sinon, notre serveur relaie votre trafic chiffré. Il n’est déchiffré qu’en mémoire, pour être transmis, et n’est jamais inspecté, journalisé ni conservé. Notre serveur ne résout que les noms de votre réseau privé ; toutes vos autres requêtes DNS restent sur votre résolveur habituel. Lorsque vous utilisez un nœud de sortie, toutes vos requêtes DNS passent par le tunnel jusqu’à notre serveur, qui les résout pour vous.
 >
-> **Nous utilisons les données uniquement pour faire fonctionner, sécuriser et assurer le support de votre réseau privé.** Nous ne vendons, n’utilisons ni ne communiquons à des tiers aucune donnée à d’autres fins. Pas de publicité, pas de pistage.
->
-> Ask AI est facultatif et demande votre accord avant d’envoyer des données.
+> **Nous utilisons les données uniquement pour faire fonctionner, sécuriser et assurer le support de votre réseau privé.** Nous ne vendons, n’utilisons ni ne communiquons à des tiers aucune donnée, à quelque fin que ce soit. Pas de publicité, pas de pistage.
 >
 > [Lire la politique de confidentialité]   [Continuer]
 >
@@ -177,13 +175,11 @@ Close: [Fermer]. About menu item: "Vos données et Wantastic…".
 
 > **بياناتك وWantastic**
 >
-> **نجمع:** بيانات حسابك (البريد الإلكتروني، الاسم، رقم الهاتف)؛ وحالة الفوترة؛ وبيانات أجهزتك (الاسم، نظام التشغيل، المفاتيح العامة، العنوان في الشبكة الخاصة)؛ وعنوان IP العام الذي تتصل منه، وأوقات الاتصال وكميات حركة البيانات؛ وبالنسبة لمعدات الشبكة التي تختار إدارتها، حالة الأجهزة وبيانات القياس عن بُعد، والتي قد تتضمن الموقع.
+> **نجمع:** بيانات حسابك (البريد الإلكتروني، الاسم، رقم الهاتف)؛ وحالة الفوترة؛ وبيانات أجهزتك (الاسم، الطراز، نظام التشغيل، المنطقة الزمنية، واجهات الشبكة وعناوينها (عناوين IP والعناوين المادية MAC)، المفاتيح العامة، العنوان في الشبكة الخاصة)؛ وعنوان IP العام الذي تتصل منه، وأوقات الاتصال وكميات حركة البيانات؛ وبالنسبة لمعدات الشبكة التي تختار إدارتها، حالة الأجهزة وبيانات القياس عن بُعد، والتي قد تتضمن الموقع.
 >
-> **كيف تنتقل حركة البيانات:** تتصل أجهزتك ببعضها مباشرةً متى أمكن ذلك. وإلا فإن خادمنا يمرّر حركة بياناتك المشفّرة. لا يُفكّ تشفيرها إلا في الذاكرة لتمريرها، ولا تُفحص أو تُسجَّل أو تُخزَّن أبدًا.
+> **كيف تنتقل حركة البيانات:** تتصل أجهزتك ببعضها مباشرةً متى أمكن ذلك. وإلا فإن خادمنا يمرّر حركة بياناتك المشفّرة. لا يُفكّ تشفيرها إلا في الذاكرة لتمريرها، ولا تُفحص أو تُسجَّل أو تُخزَّن أبدًا. لا يحلّ خادمنا إلا أسماء شبكتك الخاصة؛ وتبقى جميع استعلامات DNS الأخرى لدى المحلّل المعتاد لديك. وعند استخدامك عقدة خروج، تمرّ جميع استعلامات DNS عبر النفق إلى خادمنا الذي يحلّها نيابةً عنك.
 >
-> **نستخدم البيانات فقط لتشغيل شبكتك الخاصة وتأمينها ودعمها.** لا نبيع أي بيانات، ولا نستخدمها، ولا نكشفها لأطراف ثالثة لأي غرض آخر. لا إعلانات ولا تتبّع.
->
-> ميزة Ask AI اختيارية وتطلب إذنك قبل إرسال أي بيانات.
+> **نستخدم البيانات فقط لتشغيل شبكتك الخاصة وتأمينها ودعمها.** لا نبيع أي بيانات، ولا نستخدمها، ولا نكشفها لأطراف ثالثة لأي غرض كان. لا إعلانات ولا تتبّع.
 >
 > [قراءة سياسة الخصوصية]   [متابعة]
 >
@@ -195,13 +191,11 @@ Close: [إغلاق]. About menu item: "بياناتك وWantastic…".
 
 > **Tus datos y Wantastic**
 >
-> **Recopilamos:** los datos de tu cuenta (correo electrónico, nombre, número de teléfono); el estado de facturación; los datos de tus dispositivos (nombre, sistema operativo, claves públicas, dirección en la red privada); la dirección IP pública desde la que te conectas, las horas de conexión y la cantidad de tráfico; y, para los equipos de red que decidas administrar, su estado y telemetría, que pueden incluir su ubicación.
+> **Recopilamos:** los datos de tu cuenta (correo electrónico, nombre, número de teléfono); el estado de facturación; los datos de tus dispositivos (nombre, modelo, sistema operativo, zona horaria, interfaces de red y sus direcciones IP y físicas (MAC), claves públicas, dirección en la red privada); la dirección IP pública desde la que te conectas, las horas de conexión y la cantidad de tráfico; y, para los equipos de red que decidas administrar, su estado y telemetría, que pueden incluir su ubicación.
 >
-> **Cómo circula el tráfico:** tus dispositivos se conectan directamente cuando es posible. Si no, nuestro servidor retransmite tu tráfico cifrado. Solo se descifra en memoria para reenviarlo, y nunca se inspecciona, se registra ni se almacena.
+> **Cómo circula el tráfico:** tus dispositivos se conectan directamente cuando es posible. Si no, nuestro servidor retransmite tu tráfico cifrado. Solo se descifra en memoria para reenviarlo, y nunca se inspecciona, se registra ni se almacena. Nuestro servidor solo resuelve los nombres de tu red privada; todas tus demás consultas DNS se quedan en tu resolutor habitual. Mientras usas un nodo de salida, todas tus consultas DNS pasan por el túnel hasta nuestro servidor, que las resuelve por ti.
 >
-> **Usamos los datos solo para hacer funcionar, proteger y dar soporte a tu red privada.** No vendemos, usamos ni revelamos a terceros ningún dato para ningún otro fin. Sin anuncios ni rastreo.
->
-> Ask AI es opcional y te pide permiso antes de enviar datos.
+> **Usamos los datos solo para hacer funcionar, proteger y dar soporte a tu red privada.** No vendemos, usamos ni revelamos a terceros ningún dato para ningún fin. Sin anuncios ni rastreo.
 >
 > [Leer la política de privacidad]   [Continuar]
 >
@@ -213,13 +207,11 @@ Close: [Cerrar]. About menu item: "Tus datos y Wantastic…".
 
 > **Deine Daten und Wantastic**
 >
-> **Wir erheben:** deine Kontodaten (E-Mail-Adresse, Name, Telefonnummer); den Abrechnungsstatus; Gerätedaten (Name, Betriebssystem, öffentliche Schlüssel, Adresse im privaten Netzwerk); die öffentliche IP-Adresse, von der aus du dich verbindest, Verbindungszeiten und Datenmengen; und für Netzwerkgeräte, die du verwalten möchtest, deren Status und Telemetrie, die auch den Standort enthalten können.
+> **Wir erheben:** deine Kontodaten (E-Mail-Adresse, Name, Telefonnummer); den Abrechnungsstatus; Gerätedaten (Name, Modell, Betriebssystem, Zeitzone, Netzwerkschnittstellen und ihre IP- und Hardwareadressen (MAC), öffentliche Schlüssel, Adresse im privaten Netzwerk); die öffentliche IP-Adresse, von der aus du dich verbindest, Verbindungszeiten und Datenmengen; und für Netzwerkgeräte, die du verwalten möchtest, deren Status und Telemetrie, die auch den Standort enthalten können.
 >
-> **So läuft dein Datenverkehr:** Deine Geräte verbinden sich direkt, wenn möglich. Sonst leitet unser Server deinen verschlüsselten Datenverkehr weiter. Er wird nur im Arbeitsspeicher entschlüsselt, um ihn weiterzuleiten, und nie untersucht, protokolliert oder gespeichert.
+> **So läuft dein Datenverkehr:** Deine Geräte verbinden sich direkt, wenn möglich. Sonst leitet unser Server deinen verschlüsselten Datenverkehr weiter. Er wird nur im Arbeitsspeicher entschlüsselt, um ihn weiterzuleiten, und nie untersucht, protokolliert oder gespeichert. Unser Server löst nur die Namen in deinem privaten Netzwerk auf; alle anderen DNS-Anfragen bleiben bei deinem üblichen Resolver. Während du einen Exit-Node verwendest, laufen alle deine DNS-Anfragen durch den Tunnel zu unserem Server, der sie für dich auflöst.
 >
-> **Wir nutzen Daten nur, um dein privates Netzwerk zu betreiben, zu schützen und zu unterstützen.** Wir verkaufen, nutzen oder übermitteln an Dritte keine Daten für irgendeinen anderen Zweck. Keine Werbung, kein Tracking.
->
-> Ask AI ist optional und fragt, bevor Daten gesendet werden.
+> **Wir nutzen Daten nur, um dein privates Netzwerk zu betreiben, zu schützen und zu unterstützen.** Wir verkaufen, nutzen oder übermitteln an Dritte keine Daten für irgendeinen Zweck. Keine Werbung, kein Tracking.
 >
 > [Datenschutzerklärung lesen]   [Weiter]
 >
@@ -232,35 +224,20 @@ German, so the screen does too. All four translations are mine and must be
 checked by a native speaker and by the lawyer before release; the English
 text is binding.
 
-## The text does not yet match what the Mac app does
+## Flows the text relies on (version 2)
 
-`privacy-label.md` (mismatches 1, 2, 5 and 12) found four flows the legal
-text does not mention. Each must be **either turned off or added to this
-screen** (and to the policy and label) before submission. These are owner
-decisions (`checklist.md`, "Open decisions"); the built screen shows the
-v0.1 text without any of these clauses:
+Version 2 is accurate only while these stay as built (`privacy-label.md`
+D10 to D13, `checklist.md` section 1, "Decided and built"):
 
-| Flow | Clause to add if it stays (English) | Words |
+| Flow | As built | If it comes back |
 |---|---|---|
-| Daily automatic speed test against speedtest.net (D11) | in "We collect": "a daily internet speed test through speedtest.net, which sees your public IP address;" | +13 |
-| LAN neighbour table, other devices' IP and MAC (D10) | in "We collect": "the addresses of other devices on your local network;" | +9 |
-| All DNS lookups go to the hub, then Cloudflare 1.1.1.1 (D13) | in "How traffic moves": "While connected, your DNS lookups go through our server to Cloudflare's public resolver and are not logged." | +17 |
-| The hub's location estimate falls back to ipwho.is with the public IP (mismatch 12; a hub flow, not Mac code) | in "We collect", after the public IP: "(its approximate location may be looked up with ipwho.is)" | +9 |
+| Daily speed test (speedtest.net) | not run or reported in the Mac app (`internal/agent/agent.go`; `newTelemetryBackend` in `internal/agent/network_speed.go` skips the telemetry and deletes an old `network-speed.json`) | add it to "We collect" with Ookla as a recipient, and the policy §9; raise `currentVersion` |
+| Mac device details | exactly: name, model (and CPU architecture), OS, time zone and current time, network interfaces (name, type, status, MTU) with their IP and MAC addresses. Not sent from the Mac app: processor name, memory, uptime, NTP servers, per-interface traffic counters (`macProbe.collect` in `internal/wusp/platforms/desktop_darwin.go`, `inProcess`; guarded by `TestEmbeddedBackendRunsNoCommands` and `TestEmbeddedDesktopProbe`) | add the field to "device details"; raise `currentVersion` |
+| LAN neighbour table | not read in the Mac app (`osneighbors.go`) | add "the addresses of other devices on your local network"; raise `currentVersion` |
+| DNS | only private-network names go to the hub (`embedded_dns.go`; `NetworkSettingsMapper` sets `matchDomainsNoSearch = true` and has no `[""]` catch-all). With an exit node the tunnel is the default route, Apple ignores `matchDomains`, and all DNS goes to the hub, as the text says | rewrite the DNS sentence and name the upstream resolver; raise `currentVersion` |
+| IP geolocation | local database on the hub only: no ipwho.is, no RDAP/registry lookups, no ISP/ASN | name the service; raise `currentVersion` |
 
-With the first three the text is about 168 words, over the 150 target (about
-177 with the fourth), and the speed test, DNS and ipwho.is clauses sit badly
-next to "We do not … disclose to third parties any data", which 5.4 requires
-the policy to promise. That is the strongest
-argument for turning the speed test off in the Mac app and for keeping DNS
-inside Wantastic (or sending only tenant names to the hub). Owner decision;
-the translations of whichever clauses stay are written once the lawyer has
-fixed the English.
-
-Two smaller points for the lawyer:
-
-- "Ask AI is optional and asks before sending data" describes the console,
-  which the Mac app opens in the browser. Keep it (same account) or drop it
-  from the Mac version; the legal draft prefers keeping it. The built screen
-  keeps it (`consent.askai`). Open decision in `checklist.md`.
-- "phone number" becomes "phone number (optional)" if compliance gap #2 is
-  resolved that way.
+Still open for the lawyer: "phone number" becomes "phone number (optional)" if
+compliance gap #2 is resolved that way. All four translations are mine and
+must be checked by a native speaker and by the lawyer before release; the
+English text is binding.

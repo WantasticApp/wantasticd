@@ -1,4 +1,9 @@
-//go:build darwin
+//go:build darwin && !embedcore_apple
+
+// The macOS App Store app's core (make apple-core, ios-core: -tags
+// embedcore_apple) never offers the account tools (no subprocesses in the
+// app extension), so it is built with osusers_stub.go instead and links no
+// dscl/sysadminctl code.
 
 package platforms
 

@@ -78,20 +78,8 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
-		<!-- Daily internet speed test results. Remove this entry if the
-		     speed test is turned off in embedded mode. -->
-		<dict>
-			<key>NSPrivacyCollectedDataType</key>
-			<string>NSPrivacyCollectedDataTypePerformanceData</string>
-			<key>NSPrivacyCollectedDataTypeLinked</key>
-			<true/>
-			<key>NSPrivacyCollectedDataTypeTracking</key>
-			<false/>
-			<key>NSPrivacyCollectedDataTypePurposes</key>
-			<array>
-				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
-			</array>
-		</dict>
+		<!-- No Performance Data: the daily speed test does not run in the
+		     Mac app (internal/agent/agent.go, !device.Embedded()). -->
 		<!-- Connection and handshake times, traffic counters, relay rate,
 		     NAT class and path, OS version, model, CPU, memory, uptime. -->
 		<dict>
@@ -107,8 +95,8 @@
 			</array>
 		</dict>
 		<!-- Hostname, interface names and addresses, public IP and port,
-		     overlay IP, time zone, LAN neighbour table (IP and MAC of other
-		     devices on the LAN, while that collector is on). -->
+		     overlay IP, time zone. (The LAN neighbour table is not read in
+		     the Mac app: osneighbors.go, !b.embedded.) -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherDataTypes</string>

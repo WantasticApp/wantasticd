@@ -13,11 +13,17 @@ public enum DataDeclaration {
     /// Raised when the text changes in a way that matters (a new data
     /// category or recipient), so the window shows once more; wording fixes
     /// leave it.
-    public static let currentVersion = 1
+    /// 2: the text names the Mac's model, time zone and network
+    /// interfaces, says that only private-network names are resolved by
+    /// Wantastic, uses guideline 5.4's own wording and drops Ask AI (not in
+    /// the Mac app).
+    public static let currentVersion = 2
     public static let acceptedVersionKey = "dataDeclaration.acceptedVersion"
     public static let acceptedAtKey = "dataDeclaration.acceptedAt"
     /// The full privacy policy, opened by the window's policy button.
     public static let privacyPolicyURL = URL(string: "https://console.wantastic.app/privacy")!
+    /// The terms of service (About › Terms of Service).
+    public static let termsURL = URL(string: "https://console.wantastic.app/terms")!
 
     public static func isAccepted(_ defaults: UserDefaults = .standard) -> Bool {
         defaults.integer(forKey: acceptedVersionKey) >= currentVersion
@@ -29,12 +35,11 @@ public enum DataDeclaration {
     }
 
     /// The window's paragraphs in order: bold lead-in (may be empty) and
-    /// the rest.
+    /// the rest. (No Ask AI paragraph: the Mac app has no Ask AI.)
     static func paragraphs(_ s: TrayStrings) -> [(lead: String, text: String)] {
         [(s("consent.collect.lead"), s("consent.collect")),
          (s("consent.traffic.lead"), s("consent.traffic")),
-         (s("consent.use.lead"), s("consent.use")),
-         ("", s("consent.askai"))]
+         (s("consent.use.lead"), s("consent.use"))]
     }
 }
 
@@ -127,8 +132,8 @@ public final class DataDeclarationWindow: NSObject, NSWindowDelegate {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
-        // Heading and four paragraphs, then a wider gap above the buttons.
-        stack.setCustomSpacing(20, after: rows[4])
+        // Heading and the paragraphs, then a wider gap above the buttons.
+        stack.setCustomSpacing(20, after: rows[DataDeclaration.paragraphs(s).count])
         stack.edgeInsets = NSEdgeInsets(top: 24, left: 40, bottom: 24, right: 40)
         stack.translatesAutoresizingMaskIntoConstraints = false
 

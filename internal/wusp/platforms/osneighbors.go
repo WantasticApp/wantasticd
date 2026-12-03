@@ -47,7 +47,10 @@ var neighborFirstSeen = neighbors.NewFirstSeen()
 // state the OS reported.
 func (b *hostBackend) collectNeighbors(ctx context.Context, msg *wusp.Message, desktop *desktopSnapshot) {
 	platform := neighborPlatform(b.kind)
-	installed := osNeighborsSupported && platform != "" && desktopKind(b.kind) && budget.Current().LANNeighbors
+	// Inside the macOS App Store app extension the table is not read: it
+	// describes other people's devices on the user's LAN, which the app's
+	// data declaration does not cover (guideline 5.4 / 5.1.1(iii)).
+	installed := osNeighborsSupported && platform != "" && desktopKind(b.kind) && !b.embedded && budget.Current().LANNeighbors
 	enabled := osFeatureEnabled(featureNeighbors)
 
 	snap := neighbors.Snapshot{Platform: platform}

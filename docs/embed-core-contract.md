@@ -224,10 +224,36 @@ and hands them to the embedded host as intents (`exitnode.RouteSink`:
   "excluded_routes": ["172.239.44.171/32"],
   "default_route": false,
   "dns_servers": ["10.6.85.97"],
-  "dns_match_domains": [],
+  "dns_match_domains": ["wantastic.internal", "85.6.10.in-addr.arpa"],
   "tunnel_remote_address": "172.239.44.171"
 }
 ```
+
+- **DNS on macOS and iOS (split DNS).** Only names of the account's private
+  network go to the hub: `dns_servers` keeps only the configured servers
+  inside the tenant prefixes (`allowed_ips`; the hub's public fallback such
+  as `1.1.1.1` is dropped), and `dns_match_domains` lists `wantastic.internal`
+  (every tenant's names end in `<account>.wantastic.internal`) and the
+  `in-addr.arpa` zones of the tenant's IPv4 prefixes (a prefix longer than
+  /24 gets its /24's zone). The host sets them as `NEDNSSettings.matchDomains`
+  with `matchDomainsNoSearch = true` (so they are not added to the search
+  list and unqualified lookups are not completed with them), and never uses
+  the `[""]` catch-all; all other queries stay on the user's own resolver
+  (App Store guideline 5.4). Exception: while an exit node is active the
+  tunnel is the default route, Apple ignores `matchDomains`, and all DNS
+  goes through the tunnel to the tenant resolver. With no tenant resolver both lists are empty and the host applies no
+  DNS settings. Unqualified names (`router`, a peer's bare name) are not
+  matched; use the full name. Android is unchanged: the configured servers,
+  no match domains.
+- **IPv6-only networks (NAT64).** When the hub endpoint is an IPv4 literal
+  and the device has no IPv4 route, the embedded core discovers the
+  network's NAT64 prefix (RFC 7050: the AAAA records of `ipv4only.arpa`
+  through the system resolver) and dials the hub at the synthesized IPv6
+  address (RFC 6052); `tunnel_remote_address` and the `/128` in
+  `excluded_routes` are then that address. It is recomputed after a network
+  move (`network.changed`), and the settings change event fires when it
+  changes. The daemon dials the configured endpoint unchanged
+  (`internal/device/nat64.go`).
 
 - Lists are never null. Routes are sorted, IPv4 first, deduplicated; a
   route a wider included route already covers (a P2P peer inside the tenant

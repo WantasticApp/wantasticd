@@ -25,9 +25,12 @@ const macSlowRefresh = 5 * time.Minute
 type macProbe struct {
 	run CommandRunner
 	// inProcess reads only what needs no subprocess (inside the app
-	// extension): sysctl, interface ioctls and the interface MIB. The
-	// hardware overview, serial number, computer name, network-time
-	// setting and Wi-Fi details have no such source and are left out.
+	// extension): sysctl and interface ioctls. The hardware overview, serial
+	// number, computer name, network-time setting and Wi-Fi details have no
+	// such source and are left out. It also leaves out what the App Store
+	// app's data declaration does not list (Catalog.swift consent.collect,
+	// docs/app-store/privacy-label.md): processor name, memory, uptime, NTP
+	// servers and per-interface traffic counters.
 	inProcess bool
 
 	mu       sync.Mutex
@@ -67,7 +70,6 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 	}
 	if slow && p.inProcess {
 		p.ports = macWiFiPorts()
-		p.servers = parseNTPConfServers(readTextFile("/etc/ntp.conf"))
 		p.slowAt = time.Now()
 	} else if slow {
 		p.ports = parseHardwarePorts(p.output(ctx, 5*time.Second, "networksetup", "-listallhardwareports"))
@@ -86,8 +88,12 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 	osVersion, _ := unix.Sysctl("kern.osproductversion")
 	osBuild, _ := unix.Sysctl("kern.osversion")
 	arch, _ := unix.Sysctl("hw.machine")
-	cpu, _ := unix.Sysctl("machdep.cpu.brand_string")
-	memBytes, _ := unix.SysctlUint64("hw.memsize")
+	var cpu string
+	var memBytes uint64
+	if !p.inProcess {
+		cpu, _ = unix.Sysctl("machdep.cpu.brand_string")
+		memBytes, _ = unix.SysctlUint64("hw.memsize")
+	}
 
 	snap := &desktopSnapshot{
 		Manufacturer:    "Apple",
@@ -113,13 +119,13 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 	if host, err := os.Hostname(); err == nil {
 		snap.Hostname = strings.TrimSuffix(host, ".local")
 	}
-	if tv, err := unix.SysctlTimeval("kern.boottime"); err == nil && tv.Sec > 0 {
-		snap.UptimeSeconds = int64(time.Since(time.Unix(tv.Sec, int64(tv.Usec)*1000)).Seconds())
-	}
-	if p.inProcess {
-		snap.MemFreeKiB = macFreeMemoryKiB()
-	} else if pageSize, freePages := parseVMStat(p.output(ctx, 3*time.Second, "vm_stat")); pageSize > 0 {
-		snap.MemFreeKiB = pageSize * freePages / 1024
+	if !p.inProcess { // no uptime or free memory in process (see inProcess)
+		if tv, err := unix.SysctlTimeval("kern.boottime"); err == nil && tv.Sec > 0 {
+			snap.UptimeSeconds = int64(time.Since(time.Unix(tv.Sec, int64(tv.Usec)*1000)).Seconds())
+		}
+		if pageSize, freePages := parseVMStat(p.output(ctx, 3*time.Second, "vm_stat")); pageSize > 0 {
+			snap.MemFreeKiB = pageSize * freePages / 1024
+		}
 	}
 	if target, err := os.Readlink("/etc/localtime"); err == nil {
 		snap.TimeZone = zoneFromLocaltime(target)
@@ -127,9 +133,7 @@ func (p *macProbe) collect(ctx context.Context) *desktopSnapshot {
 
 	ifaces, _ := net.Interfaces()
 	var counters map[string]desktopCounters
-	if p.inProcess {
-		counters = macInterfaceCounters(ifaces)
-	} else {
+	if !p.inProcess { // no traffic counters in process (see inProcess)
 		counters = parseNetstatIBN(p.output(ctx, 5*time.Second, "netstat", "-ibn"))
 	}
 	for _, iface := range ifaces {
@@ -188,19 +192,6 @@ func macFunctionalType(fd int, name string) uint32 {
 		return 0
 	}
 	return *(*uint32)(unsafe.Pointer(&req[unix.IFNAMSIZ]))
-}
-
-// macFreeMemoryKiB is vm_stat's "Pages free" in KiB, from sysctl.
-func macFreeMemoryKiB() uint64 {
-	free, err := unix.SysctlUint32("vm.page_free_count")
-	if err != nil {
-		return 0
-	}
-	pageSize, err := unix.SysctlUint32("vm.pagesize")
-	if err != nil || pageSize == 0 {
-		return 0
-	}
-	return uint64(free) * uint64(pageSize) / 1024
 }
 
 // macInterfaceCounters is parseNetstatIBN without netstat: the same if_data64

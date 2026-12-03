@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,5 +160,59 @@ func TestNetworkSpeedInitialDelayIsDeterministicAndJittered(t *testing.T) {
 	}
 	if first == networkSpeedInitialDelay("device-b") {
 		t.Fatal("two device identities unexpectedly received the same startup slot")
+	}
+}
+
+// TestEmbeddedTelemetryHasNoSpeedTest: in the embedded core (App Store app)
+// the backend is not wrapped, no speed-test manager exists, a stale
+// network-speed.json from an older build is deleted, and nothing under
+// the network-telemetry speed-test object is reported.
+func TestEmbeddedTelemetryHasNoSpeedTest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "network-speed.json")
+	stale := `{"version":1,"result":{"download_bps":80000000,"upload_bps":10000000,"source":"speedtest.net","observed_at":"2026-08-04T01:00:00Z"}}`
+	if err := os.WriteFile(path, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw := &networkSpeedTestBackend{}
+	backend, speed := newTelemetryBackend(raw, true, path)
+	if speed != nil {
+		t.Fatal("embedded core made a speed-test manager")
+	}
+	if backend != wusp.DataBackend(raw) {
+		t.Fatalf("embedded backend was wrapped: %T", backend)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale speed-test cache not deleted: %v", err)
+	}
+	msg, err := backend.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range msg.Fields {
+		if strings.HasPrefix(f.Path, wusp.WUSPNetworkTelemetryPrefix+"SpeedTest.") {
+			t.Fatalf("embedded core reported speed-test telemetry: %s", f.Path)
+		}
+	}
+	// A missing file is fine.
+	if _, speed := newTelemetryBackend(raw, true, path); speed != nil {
+		t.Fatal("second embedded start made a speed-test manager")
+	}
+
+	// The daemon keeps the speed test and its cache.
+	if err := os.WriteFile(path, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend, speed = newTelemetryBackend(raw, false, path)
+	if speed == nil {
+		t.Fatal("daemon lost its speed-test manager")
+	}
+	if _, ok := backend.(*networkTelemetryBackend); !ok {
+		t.Fatalf("daemon backend not wrapped: %T", backend)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("daemon cache removed: %v", err)
+	}
+	if !speed.telemetry().HasResult {
+		t.Fatal("daemon did not load its speed-test cache")
 	}
 }

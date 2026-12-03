@@ -28,10 +28,10 @@ Related files: `review-notes.md` (App Review Information), `privacy-label.md`
 
 | Field | URL | State on 3 Dec 2026 |
 |---|---|---|
-| Privacy Policy URL (required) | `https://console.wantastic.app/privacy` | The route exists (`PublicPage.svelte`) but shows a three-paragraph placeholder, not `docs/legal/privacy-policy.md`. **Publish the full policy there before submitting.** |
+| Privacy Policy URL (required) | `https://console.wantastic.app/privacy` | The route exists (`PublicPage.svelte`) but shows a three-paragraph placeholder, not `docs/legal/privacy-policy.md`. **Publish the full policy there before submitting.** The app links the same URL from the consent screen and About → Privacy Policy. |
 | Support URL (required) | `https://console.wantastic.app/support` | **Does not exist yet.** It must reach a page with real contact details (hello@wantastic.app, privacy@wantastic.app, the postal address). Apple rejects support URLs that lead only to a sign-in page. |
 | Marketing URL (optional) | `https://console.wantastic.app` | Optional. Leave empty if the console sign-in page is not a good landing page. |
-| Terms (EULA) | `https://console.wantastic.app/terms` | Same placeholder state as `/privacy`. Enter it as a custom EULA in App Information → License Agreement, or link it from the description (done below). If left empty, Apple's standard EULA applies; `docs/legal/terms-of-service.md` §18 is written to sit on top of it. |
+| Terms (EULA) | `https://console.wantastic.app/terms` | Same placeholder state as `/privacy`; the app links it from About → Terms of Service. Enter it as a custom EULA in App Information → License Agreement, or link it from the description (done below). If left empty, Apple's standard EULA applies; `docs/legal/terms-of-service.md` §18 is written to sit on top of it. |
 
 **Mismatch to resolve:** the legal drafts use `https://wantastic.app/privacy
 [TO CONFIRM URL]` (`vpn-data-declaration.md`, `app-privacy-label.md`). This
@@ -94,6 +94,9 @@ Add several Wantastic accounts on the same Mac and switch between them from the 
 WORKS ON DIFFICULT NETWORKS
 If UDP is blocked, Wantastic falls back to an encrypted TCP/TLS connection automatically. When you change between Wi-Fi and Ethernet, it reconnects at once.
 
+YOUR NETWORK IN A NATIVE WINDOW
+Sign in to the Wantastic window with your account to see your network at a glance, rename and remove devices, keep notes, ping a device, check your plan, and delete your account.
+
 BEFORE YOU START
 You need a Wantastic account. Sign in from the menu: scan the code with your phone or open the sign-in page in your browser, then approve this Mac in the console. Wantastic is a private networking tool for your own devices; it is not an anonymity service.
 
@@ -105,7 +108,7 @@ Terms of Service: https://console.wantastic.app/terms
 WireGuard is a registered trademark of Jason A. Donenfeld.
 ```
 
-2195 characters. Choices made on purpose:
+2408 characters. Choices made on purpose:
 
 - The **Privacy** paragraph is the one-line version from
   `docs/legal/vpn-data-declaration.md`, with the URL changed to the console
@@ -117,8 +120,11 @@ WireGuard is a registered trademark of Jason A. Donenfeld.
   the 3.1.3 decision in `checklist.md`.
 - Every feature listed is in the phase 1 app (`apple/CONTRACT.md` goal: hub
   tunnel, P2P with TCP/TLS fallback, exit node use and offer, local access,
-  ping, multiple accounts). Nothing from the phase 2 native console is
-  promised. Do not add Ask AI, device management or telemetry features until
+  ping, multiple accounts) plus the native console window that ships in this
+  build (`apple/Sources/WantasticConsole`: in-app sign-in, Overview, Devices
+  with rename/remove/notes/ping, Account with Delete account, read-only
+  Billing). "Check your plan" is the only plan wording: no prices, plan names
+  or upgrade text. Do not add Ask AI, topology maps or router telemetry until
   they ship in the Mac app.
 - "WireGuard" appears with the trademark notice and only to say what the
   encryption is. The WireGuard trademark policy should be checked before
@@ -145,7 +151,7 @@ answer every question in the spirit below.
 | Medical or treatment information; health and wellness topics | None / No | |
 | Simulated gambling; contests; real-money gambling | None / No | |
 | Mature or suggestive themes | None | |
-| Unrestricted web access | **No** | The app has no web view. "Open console" and "Log in in browser…" open the user's default browser, outside the app. |
+| Unrestricted web access | **No** | No browsing: "Open console", "Log in in browser…" and the window's "Open in browser" open the user's default browser, outside the app. The Wantastic window's only web view draws the sign-in check image (an SVG from the hub, JavaScript off), not web pages. |
 | User-generated content; messaging or chat with other users | No | Device names are set by the user for their own network only; nothing is shared with other users. |
 | Advertising | No | No ads. |
 | Parental controls; age assurance | No | |

@@ -100,6 +100,19 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     private let diagCopy = NSMenuItem()
     private var copyingDiagnostics = false
     private let firewallNotice = NSMenuItem()
+    private let nativeConsole = NSMenuItem()
+
+    /// Opens the native console window ("Open Wantastic…"); set by the app.
+    /// While nil the item is hidden.
+    public var openConsoleWindow: (() -> Void)? {
+        didSet { nativeConsole.isHidden = openConsoleWindow == nil }
+    }
+    /// About › "Delete account…": set by the app to open the native
+    /// console's Account page when it is signed in. Returns false (or is
+    /// nil) when it is not, and the web console's account page opens.
+    public var openAccountDeletion: (() -> Bool)?
+    /// The web console's account page, where the account can be deleted.
+    static let accountPageURL = consoleURL + "/accounts/profile"
     private let version = NSMenuItem()
 
     // Live state.
@@ -264,6 +277,11 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         native(firewallNotice, s("firewall.stealth"), tip: s("firewall.stealth.tooltip"), in: moreMenu)
         firewallNotice.isEnabled = false
         firewallNotice.isHidden = true
+        // The native console window, when the app provides one; "Open
+        // console" below stays the browser.
+        native(nativeConsole, s("console.native"), tip: s("console.native.tooltip"), in: moreMenu,
+               action: #selector(openNativeConsole))
+        nativeConsole.isHidden = openConsoleWindow == nil
         native(NSMenuItem(), s("console"), tip: s("console.tooltip", Self.consoleURL), in: moreMenu,
                action: #selector(openConsole))
         // "Show service log" has no file to open in the sandbox; the Go tray
@@ -280,6 +298,15 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
                action: #selector(openSource))
         // The data declaration accepted on first launch, to read again.
         native(NSMenuItem(), s("consent.menu"), tip: "", in: aboutMenu, action: #selector(showDataDeclaration))
+        // Guideline 5.1.1(i) and (v): the policy, the terms and account
+        // deletion are reachable from inside the app.
+        aboutMenu.addItem(.separator())
+        native(NSMenuItem(), s("about.privacy"), tip: s("about.privacy.tooltip", DataDeclaration.privacyPolicyURL.absoluteString),
+               in: aboutMenu, action: #selector(openPrivacyPolicy))
+        native(NSMenuItem(), s("about.terms"), tip: s("about.terms.tooltip", DataDeclaration.termsURL.absoluteString),
+               in: aboutMenu, action: #selector(openTerms))
+        native(NSMenuItem(), s("about.delete"), tip: s("about.delete.tooltip"), in: aboutMenu,
+               action: #selector(deleteAccount))
         about.submenu = aboutMenu
     }
 
@@ -971,8 +998,15 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
 
     @objc private func openLogin() { open(loginURL) }
     @objc private func openConsole() { open(Self.consoleURL) }
+    @objc private func openNativeConsole() { openConsoleWindow?() }
     @objc private func openLicense() { open(Self.projectLicenseURL) }
     @objc private func openSource() { open(Self.projectSourceURL) }
+    @objc private func openPrivacyPolicy() { open(DataDeclaration.privacyPolicyURL.absoluteString) }
+    @objc private func openTerms() { open(DataDeclaration.termsURL.absoluteString) }
+    @objc private func deleteAccount() {
+        if openAccountDeletion?() == true { return }
+        open(Self.accountPageURL)
+    }
 
     @objc private func showDataDeclaration() {
         let w = declarationWindow ?? DataDeclarationWindow(mode: .review, strings: s)

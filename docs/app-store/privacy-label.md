@@ -24,14 +24,21 @@ read:
   (`-buildmode=c-archive`, darwin/arm64): no crash, analytics or advertising
   library; see `PrivacyInfo.xcprivacy` for the required-reason symbols.
 
-**Scope answer for the legal draft's open question:** the phase 1 macOS app
-**does not embed the console**. The tray opens `https://console.wantastic.app`
-in the user's browser (`TrayMenu.swift`, `consoleURL`). The native console
-client (`WantasticKit/ConsoleClient.swift`) exists but no app code uses it
-yet. So console-only features (Ask AI, maps, billing pages, router telemetry
-views) are not in the app. **But** several items the draft marks
-"(console-only)" are collected **by the Mac app itself**, because the Go core
-runs its WUSP collectors on the Mac. See mismatches 1 and 2.
+**Scope answer for the legal draft's open question:** the macOS app **embeds
+a native console** for part of the console: the Wantastic window (More →
+Open Wantastic…, `apple/Sources/WantasticConsole/`,
+`apple/Sources/WantasticConsoleAPI/`, `apple/App/ConsoleWindowController.swift`).
+It has its own sign-in (email, password and, when the account has two-step
+sign-in, a TOTP/SMS/email code, typed in the app and sent to the hub over the
+encrypted console channel) and these pages: Overview, Devices (rename,
+remove, notes, ping), Account (plan, sign out, Delete account) and Billing
+(plan, status, renewal or trial end; read-only, no purchase, no link to
+buy). Topology, Exit nodes, Local access and Access control open the web
+console in the browser. Ask AI, maps, payments, configuration backups and
+router telemetry views are **not** in the app. What the window adds to the
+label is in rows D16 to D19. Several items the draft marks "(console-only)"
+are also collected by the Mac app itself, because the Go core runs its WUSP
+collectors on the Mac; see mismatches 1 and 2.
 
 ## 1. What the Mac app sends, item by item
 
@@ -45,16 +52,20 @@ tunnel. All of it is stored against the account unless said otherwise.
 | D3 | Random device serial `WANTASTIC-…` and device ID from the claim | `auth.PersistentSerialNumber` (`persistence.go`), `usp.go` | hub (WUSP) | Identifiers → Device ID |
 | D4 | Account ID / tenant of the device | the claim config | hub | Identifiers → User ID |
 | D5 | Hostname (also in the sign-in QR/link as the suggested device name) | `os.Hostname` in `desktop_darwin.go`; `auth.BuildClaimURL` | hub, console | Other Data |
-| D6 | Mac model id, macOS version and build, CPU model, architecture, RAM total and free | `desktop_darwin.go` (`sysctl` only, in-process) | hub (WUSP `Device.DeviceInfo.*`) | Other Diagnostic Data |
-| D7 | **System uptime**, from the kernel boot time | `kern.boottime` → `Device.DeviceInfo.UpTime` (`desktop_darwin.go`, `desktop.go:130`) | hub | Other Diagnostic Data (see `PrivacyInfo.xcprivacy` note) |
+| D6 | Mac model id, macOS version and build, CPU architecture. **Not** the processor name, RAM total or free (left out in the extension) | `desktop_darwin.go` (`sysctl` only, in-process; `inProcess` skips `machdep.cpu.brand_string`, `hw.memsize`, free pages) | hub (WUSP `Device.DeviceInfo.*`) | Other Diagnostic Data |
+| D7 | ~~System uptime~~ **Not sent from the Mac app**: `kern.boottime` is not read in the extension, so no `Device.DeviceInfo.UpTime` | `desktop_darwin.go` (`if !p.inProcess`); `TestEmbeddedBackendRunsNoCommands`, `TestEmbeddedDesktopProbe` | — | Not collected |
 | D8 | Time zone and current local time | `/etc/localtime`, `desktop.go:151-152` | hub | Other Data |
-| D9 | **Every network interface**: name, up/down, MTU, type, byte/packet counters, **IPv4/IPv6 addresses**, and the **MAC address** of each wired interface | `appendDesktopInterfaceFields` (`desktop.go:311`) | hub | Device ID (MACs) and Other Data |
-| D10 | **LAN neighbours**: the Mac's ARP/NDP cache (IP and MAC of other devices on the same LAN, names from `/etc/hosts`), default gateways. **On by default**, not gated on embedded mode | `collectNeighbors` (`osneighbors.go:47`), `osReadNeighborCache` (`osneighbors_darwin.go`), default in `osfeatures.go` | hub (WUSP `Device.WUSP_Neighbors.`) | Other Data (third-party device data) |
-| D11 | **Daily internet speed test** against speedtest.net (Ookla) servers: download, upload, latency, jitter, server id/name/sponsor. Runs automatically, first after 5 to 60 minutes, then every 24 h | `runNetworkSpeedMonitor` (`network_speed.go:365`), started in `agent.go:140` whenever WUSP runs, which it does embedded (`usp.go:262`, no embedded gate) | Ookla servers see the Mac's public IP; results to hub | Performance Data |
-| D12 | Public IP and port, handshake and connection times, traffic counters, relay rate, NAT class and per-peer path (direct/relay/TCP) | WireGuard + P2P Phase 2 (`internal/device/wireguard-go/device/p2p_*.go`) | hub (and the hub's STUN observers, which are Wantastic's). **The hub may pass the public IP to ipwho.is** for its country/location estimate (mismatch 12) | Other Diagnostic Data (+ Coarse Location derived on the hub) |
-| D13 | **Every DNS query the Mac makes while connected**. The tunnel DNS is the default resolver (`NetworkSettingsMapper.swift:85`, `matchDomains = [""]`); the hub answers tenant names and forwards every other name to **Cloudflare 1.1.1.1** (`tenant_dns.go:27`). Not logged per query and not stored (debug logs on errors only) | — | hub (in memory) → Cloudflare 1.1.1.1 | Not "collected" by Apple's definition if never stored; see mismatch 5 |
+| D9 | **Every network interface**: name, up/down, MTU, type, **IPv4/IPv6 addresses**, and the **MAC address** of each interface. **No** byte/packet counters (not read in the extension) and no NTP servers | `appendDesktopInterfaceFields` (`desktop.go`); counters skipped by `inProcess` in `desktop_darwin.go` | hub | Device ID (MACs) and Other Data |
+| D10 | ~~LAN neighbours~~ **Not read in the Mac app.** The ARP/NDP table is not read inside the app extension; the model reports `Installed=false` | `collectNeighbors` (`osneighbors.go`, `!b.embedded`); `TestEmbeddedBackendRunsNoCommands` checks no neighbour row is sent | — | Not collected |
+| D11 | ~~Daily internet speed test~~ **Not run in the Mac app.** The speedtest.net (Ookla) measurement is not started in embedded mode | `agent.go` (`speedTest := a.usp != nil && !device.Embedded()`) | — | Not collected |
+| D12 | Public IP and port, handshake and connection times, traffic counters, relay rate, NAT class and per-peer path (direct/relay/TCP) | WireGuard + P2P Phase 2 (`internal/device/wireguard-go/device/p2p_*.go`) | hub (and the hub's STUN observers, which are Wantastic's). The hub estimates country/city from the public IP with a **local** DB-IP database only; the ipwho.is fallback and the RDAP/registry lookups are removed, so the IP goes to no third party and no ISP/ASN is derived (mismatch 12; hub `topology_advanced.go`, `TestPublicIPLocationIsLocalOnly`) | Other Diagnostic Data (+ Coarse Location derived on the hub) |
+| D13 | **DNS queries for names in the account's private network only** (`*.wantastic.internal` and the reverse zones of the tenant prefixes). The core reports `dns_match_domains` and keeps only the tenant resolver (the public fallback 1.1.1.1 is dropped), so every other query stays on the Mac's own resolver and never reaches Wantastic or Cloudflare. The match domains are not search domains (`matchDomainsNoSearch = true`), so a single-word lookup is never completed with them and sent to the hub. **Exception: exit node.** While an exit node is in use the tunnel is the default route, Apple ignores `matchDomains`, and **all** DNS queries go to the hub's tenant resolver, which answers private names and forwards the rest to its upstream resolver (Cloudflare 1.1.1.1, from the hub's own address; hub `tenant_dns.go`, `tenantDNSUpstream`). The consent text says so. Not logged per query and not stored | `splitTenantDNS` (`internal/device/embedded_dns.go`), `NetworkSettingsMapper.swift` | hub (in memory); without an exit node the hub never forwards these names upstream (`shouldResolveUpstream`) | Not collected |
 | D14 | The Mac's public IP, fetched by the tray for the "IP:" row | `TrayRows.swift:155` → `https://get.wantastic.app/cdn-cgi/trace` | Cloudflare edge of Wantastic's own domain | Not collected (not stored) |
 | D15 | Core log file `wantastic-core.log` | `embedcore/engine.go:319` | **Stays on the Mac** (App Group container). No upload path found | Not collected |
+| D16 | **Wantastic window sign-in**: email, password, two-step code (when the account has one), "keep me signed in" | `SignInModel.swift`, `WantasticConsoleAPI/Login.swift` over the console channel (`ConsoleConnection.swift`, X25519 + AEAD) | hub (checked, not stored by the app; the password is never written to disk) | Contact Info → Email Address (already Collected); credentials are authentication, App Functionality |
+| D17 | **Console session token** | `SessionStore.swift`: Keychain (data protection keychain in the signed app) | stays on the Mac; sent to the hub to authenticate | Identifiers → User ID (already Collected) |
+| D18 | **Response cache** of what the window shows (account name/email/plan, device list, device details and notes, subscription status) for offline display | `ResponseCache.swift`, `console-cache` in the App Group container; cleared on sign-out and account deletion | **Stays on the Mac** | Not an extra collection: the same data the hub already holds (rows above, Name/Email, Purchase History) |
+| D19 | **Device edits and actions** from the window: rename, remove, notes text, ping, Delete account (typed email + password) | `Stores.swift`, `PortalAPI.swift` | hub | Other Data (device names/notes, user-entered); account deletion is the 5.1.1(v) flow |
 
 Not sent by the Mac app (checked):
 
@@ -67,6 +78,7 @@ Not sent by the Mac app (checked):
 - Crash reports, analytics, advertising: no SDK in `go.mod` or the Swift
   package; no crash upload code. `diaglog` writes only to the local log.
 - Ask AI, payments, support messages: not in the app (console / email only).
+  The Wantastic window's Billing page only **reads** the plan and status.
 
 Collected **outside** the app but linked to the same account (sign-up on the
 web console): name, email, phone number (SMS-verified), password hash,
@@ -85,23 +97,23 @@ Advertising, or Other Purposes.
 | Apple category → type | Answer | Covers | Confidence |
 |---|---|---|---|
 | Contact Info → Name | **Collected** | Account name | Collected on the web, linked to the device the app enrols. Conservative answer; see mismatch 8. |
-| Contact Info → Email Address | **Collected** | Sign-in, notices | Same as Name. |
+| Contact Info → Email Address | **Collected** | Sign-in (also typed in the Wantastic window, D16), notices | Certain now that the app has its own sign-in. |
 | Contact Info → Phone Number | **Owner/lawyer decision** | SMS check at sign-up | Collected only on the web; required today. If it becomes optional (compliance gap #2) it is still collected when given. Recommend **Collected** unless the lawyer says web-only data may be left out. |
 | Identifiers → User ID | **Collected** | D4 | Certain. |
 | Identifiers → Device ID | **Collected** | D1, D2, D3, D9 MACs | Certain. Not an advertising identifier. D2 is a random per-install ID now, not a hardware ID; the row stays Collected. |
-| Location → Coarse Location | **Collected** | City/country estimated on the hub from D12's public IP (MaxMind, local DB; ipwho.is when that misses, mismatch 12) | Certain if the estimate is stored per device [TO CONFIRM on the hub, as the draft says]. The paths read so far cache it per IP address, not per device (mismatch 11). If it is computed only for display and not stored against the device, answer Not collected. |
+| Location → Coarse Location | **Collected** | City/country estimated on the hub from D12's public IP (local DB-IP City Lite database only; blank on a miss) | Certain if the estimate is stored per device [TO CONFIRM on the hub, as the draft says]. The paths read so far cache it per IP address, not per device (mismatch 11). If it is computed only for display and not stored against the device, answer Not collected. |
 | Location → Precise Location | **Not collected** *(by this app)* | — | The Mac has no GNSS collector. GNSS from routers is collected by the router agent, not this app. |
 | Financial Info → Payment Info | **Owner/lawyer decision** | Stripe on the web | The app takes no payment. |
-| Purchases → Purchase History | **Owner/lawyer decision** | Plan, invoices | Apple files this under **Purchases**, not Financial Info (see mismatch 9). |
-| Diagnostics → Performance Data | **Collected** | D11 speed test | Certain while the speed test runs embedded (mismatch 1). If the owner turns it off in the Mac app, answer Not collected. |
-| Diagnostics → Other Diagnostic Data | **Collected** | D6, D7, D12 | Certain. |
+| Purchases → Purchase History | **Collected** (recommended) | Plan, subscription status and renewal date shown by the Wantastic window's Billing page (D18) | The app now reads and displays it, so answer Collected. Invoices stay on the web. Apple files this under **Purchases**, not Financial Info (see mismatch 9). |
+| Diagnostics → Performance Data | **Not collected** | — | The speed test (D11) does not run in the Mac app. |
+| Diagnostics → Other Diagnostic Data | **Collected** | D6, D12 | Certain. (D7 uptime is no longer sent.) |
 | Diagnostics → Crash Data | **Not collected** | — | No reporter. Crash logs users share with developers through Apple are not counted as collection by the developer. |
 | Usage Data → Product Interaction / Other Usage Data / Advertising Data | **Not collected** | — | No analytics. |
-| User Content → Other User Content | **Not collected** *(by this app)* | — | Ask AI and config backups are console features; not reachable in the app. |
+| User Content → Other User Content | **Collected** | D19 device notes and names typed in the Wantastic window | Device notes are free text the user enters in the app and the hub stores. Ask AI and config backups stay console-only. Owner/lawyer may file this under Other Data instead; Collected is the conservative answer. |
 | User Content → Customer Support | **Not collected** *(by this app)* | — | No in-app support form. |
-| Browsing History | **Not collected** | — | True only while the hub keeps DNS queries (D13) and relayed traffic in memory. Any DNS query logging on the hub would flip this to Collected. |
+| Browsing History | **Not collected** | — | Without an exit node only private-network names reach the hub (D13). With an exit node all DNS names pass through the hub's resolver in memory and are not stored or logged. Relayed traffic is kept in memory only. |
 | Search History, Contacts, Health & Fitness, Sensitive Info, Emails or Text Messages, Photos or Videos, Audio, Gameplay, Credit Info, Other Financial Info, Physical Address, Other User Contact Info, Environment Scanning, Hands, Head | **Not collected** | — | |
-| Other Data → Other Data Types | **Collected** | D5, D8, D9 (interfaces, IPs), D10 (LAN neighbours) | Certain while D10 is on. |
+| Other Data → Other Data Types | **Collected** | D5, D8, D9 (interfaces, IPs) | Certain. |
 
 Privacy Policy URL: `https://console.wantastic.app/privacy` (see
 `listing.md` for the host mismatch and the placeholder page).
@@ -111,7 +123,12 @@ Privacy Policy URL: `https://console.wantastic.app/privacy` (see
 The legal draft is `docs/legal/app-privacy-label.md` (v0.1). Numbered by
 severity.
 
-1. **Performance Data is not console-only.** The draft marks "Speed test
+Mismatches 1, 2, 5 and 12 are **resolved in code** (owner chose the
+compliant option, Dec 2026): speed test and neighbour table off in the Mac
+app, DNS split to tenant names, ipwho.is fallback removed from the hub. The
+original findings are kept below for the record.
+
+1. **(Resolved: speed test off in the Mac app.) Performance Data is not console-only.** The draft marks "Speed test
    results, device logs" as console-only. The Mac app's core runs a **daily,
    automatic speed test against speedtest.net** (D11) with no embedded-mode
    gate. Consequences: (a) the label must say Collected; (b) **Ookla
@@ -123,7 +140,7 @@ severity.
    day) without asking, which matters on metered or tethered connections.
    Recommended: turn the speed test off in embedded mode (owner decision).
    Device logs: no Mac path, correctly not collected.
-2. **LAN hosts are not console-only.** The draft lists "LAN hosts" under
+2. **(Resolved: neighbour table off in the Mac app.) LAN hosts are not console-only.** The draft lists "LAN hosts" under
    Other Data as console-only. The Mac app reads the Mac's ARP/NDP cache and
    sends other devices' IP and MAC addresses (D10), **on by default**. This
    is data about third parties' devices collected from a consumer Mac, with
@@ -144,10 +161,10 @@ severity.
    and `config.from_claim`. The draft's wording "device ID assigned by
    Wantastic" fits D2 as it is now.)
 4. **Other Data row is missing items.** The Mac's own row should list
-   hostname, all interface addresses (LAN IPs included), interface MACs, time
-   zone and system uptime, not only "device name, OS and version, public IP
+   hostname, all interface addresses (LAN IPs included), interface MACs and
+   time zone (uptime is no longer sent from the Mac app), not only "device name, OS and version, public IP
    and port, overlay IP".
-5. **DNS is not mentioned anywhere.** While connected, every DNS query the
+5. **(Resolved: only tenant names go to the hub.) DNS is not mentioned anywhere.** While connected, every DNS query the
    Mac makes goes to the hub, which forwards non-tenant names to Cloudflare's
    public resolver 1.1.1.1 (D13). The label is still "Browsing History: Not
    collected" because nothing is stored, but `privacy-policy.md` §4 ("How
@@ -156,18 +173,23 @@ severity.
    Wantastic's processor under the Cloudflare contract listed in §9 [TO
    CONFIRM with the lawyer]. Recommended: disclose it, or resolve upstream
    without a third party, or use `dns_match_domains` so only tenant names go
-   to the hub (owner decision; changes product behaviour).
+   to the hub (owner decision; changes product behaviour). Built: split DNS
+   with `matchDomainsNoSearch = true`. Remaining: with an **exit node** all
+   DNS goes to the hub and on to 1.1.1.1 (D13); the consent text says DNS
+   goes to our server then, but neither it nor the policy names Cloudflare
+   as the upstream resolver ([OWNER] in `checklist.md`).
 6. **Precise Location must be "Not collected" for this app.** The draft's
    "(console-only)" row would be answered Collected if the app "embeds the
-   console". It does not, and the Mac has no GNSS source. The Mac app's label
+   console". The app now embeds part of it (the Wantastic window), but no
+   map, topology or router location view, and the Mac has no GNSS source. The Mac app's label
    should not declare Precise Location. (A separate router/agent product would
    carry its own disclosure.)
 7. **Crash Data and Product Interaction confirmed Not collected.** The draft
    has both as [TO CONFIRM]. Confirmed: no crash reporter, no analytics, no
    SDK.
 8. **Contact info collected on the web.** The draft lists Name, Email and
-   Phone as collected without noting the app never asks for them (sign-in is
-   by approving the Mac in the browser). Apple's guidance on data collected
+   Phone as collected. The app's own sign-in (the Wantastic window, D16) now
+   asks for the email; name and phone are still only asked on the web. Apple's guidance on data collected
    only on a website but linked to the app's account is not clear to me; I
    did not find an Apple rule that settles it. Name and Email are answered
    Collected here as the safe choice; Phone, Payment Info and Purchase
@@ -176,7 +198,8 @@ severity.
    Info". In App Store Connect it is under **Purchases**.
 10. **Customer Support and Other User Content.** The draft's rows depend on
     "whether Ask AI / support is reachable from the macOS app". It is not:
-    answer Not collected for this app.
+    Customer Support is Not collected. Other User Content is now Collected
+    because the Wantastic window edits device notes (D19).
 11. **Coarse Location stays [TO CONFIRM]** exactly as in the draft: whether
     the hub stores the IP-derived city per device. Partly checked in the hub
     code (production not contacted): on the peer-list path
@@ -185,11 +208,14 @@ severity.
     code are kept in an **in-memory** cache per IP (7 days; 15 minutes after a
     failed lookup), and the topology lookups (`cachePublicIPLocation`) write
     the full estimate (coordinates, city, region, postal code, provider) to
-    **Redis**, keyed by a SHA-256 of the IP, for 7 days (1 hour for an
-    ipwho.is answer). Both are per IP address, not written to a device row.
+    **Redis**, keyed by a SHA-256 of the IP, for 7 days (only located
+    entries; key `topology:geoip:v4`). Both are per IP address, not written to a device row.
     Whether any other path stores a location against the device in Postgres
     was not checked and stays [TO CONFIRM].
-12. **The hub sends device public IPs to ipwho.is.** `privacy-policy.md` §5.3
+12. **(Resolved: hub fallback and RDAP/registry lookups removed; MMDB
+    only, blank on a miss, no ISP/ASN. The MMDB is DB-IP City Lite, not
+    MaxMind; §5.3 corrected.) The hub sends
+    device public IPs to ipwho.is.** `privacy-policy.md` §5.3
     says the location estimate uses local MaxMind copies and "No data is
     sent". In the hub code, when the local MMDB lookup misses or fails, the
     lookup falls back to the third-party HTTP service `https://ipwho.is/`
@@ -207,23 +233,24 @@ severity.
 ## 4. Keep these three documents in step
 
 The label, `privacy-policy.md` §5 and the consent screen
-(`vpn-consent-screen.md`) must list the same categories. After the owner
-decides mismatches 1, 2, 5 and 12:
+(`vpn-consent-screen.md`) must list the same categories. With the speed test
+and neighbour table off, DNS split and the ipwho.is fallback removed:
 
-- If the speed test and neighbour table stay on in the Mac app: add
-  "network speed measurements (through speedtest.net) and the addresses of
-  other devices on your local network" to the policy §5.3 and to the consent
-  screen, and add Ookla to §9.
-- If DNS keeps going through the hub to 1.1.1.1: add it to §4 and §9 and to
-  the consent screen's "How traffic moves" paragraph.
-- If the hub keeps the ipwho.is fallback: add ipwho.is to §5.3 and §9 and
-  to the consent screen; if it is removed, §5.3 stays as it is.
-- If they are turned off: answer Performance Data "Not collected" and drop
-  the LAN neighbours from Other Data.
+- Performance Data is **Not collected**; LAN neighbours are not in Other Data.
+- The consent screen says that only names in the user's private network are
+  resolved by Wantastic's server and that other DNS stays on the user's
+  resolver; the policy §4 should say the same [owner: policy text].
+- §5.3 names the local database (DB-IP City Lite) and says no IP is sent to
+  a geolocation service, an internet registry (RDAP/WHOIS) or any other
+  third party (hub `topology_advanced.go`, `TestPublicIPLocationIsLocalOnly`).
+
+If any of these is turned back on, restore the matching row, the
+`PrivacyInfo.xcprivacy` entry and the consent text, and raise
+`DataDeclaration.currentVersion`.
 
 The `NSPrivacyCollectedDataTypes` in `PrivacyInfo.xcprivacy` mirrors the
 "Collected" rows that come from the app's own code (User ID, Device ID,
-Performance Data, Other Diagnostic Data, Other Data Types). Coarse Location
+Other Diagnostic Data, Other Data Types). Coarse Location
 is derived on the hub and the contact rows are collected on the web; they
 belong in the App Store Connect answers but not in the binary's manifest.
 Update both together.

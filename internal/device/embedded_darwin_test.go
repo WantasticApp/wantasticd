@@ -31,7 +31,7 @@ func TestEmbeddedRecordsRoutes(t *testing.T) {
 		t.Fatal("embedded mode enabled twice")
 	}
 	d := &Device{config: &config.Config{
-		Server:    config.Server{Endpoint: "203.0.113.7"},
+		Server:    config.Server{Endpoint: "203.0.113.7", AllowedIPs: []string{"10.6.85.96/27"}},
 		Interface: config.Interface{Addresses: []netip.Prefix{netip.MustParsePrefix("10.6.85.98/32")}, MTU: 1420, DNS: []string{"10.6.85.97"}},
 	}}
 
@@ -91,6 +91,7 @@ func TestEmbeddedRecordsRoutes(t *testing.T) {
 		!slices.Equal(s.ExcludedRoutes, []string{"198.51.100.4/32", "203.0.113.7/32"}) ||
 		!slices.Equal(s.Addresses, []string{"10.6.85.98/32"}) ||
 		!slices.Equal(s.DNSServers, []string{"10.6.85.97"}) ||
+		!slices.Equal(s.DNSMatchDomains, []string{"wantastic.internal", "85.6.10.in-addr.arpa"}) ||
 		s.TunnelRemoteAddress != "203.0.113.7" || s.MTU != 1420 {
 		t.Fatalf("settings with an exit node = %+v", s)
 	}

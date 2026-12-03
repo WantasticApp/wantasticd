@@ -152,8 +152,10 @@ func TestEmbeddedEngine(t *testing.T) {
 		!slices.Equal(strs(ns["included_routes"]), []string{"10.99.0.0/24"}) ||
 		!slices.Equal(strs(ns["excluded_routes"]), []string{"127.0.0.1/32"}) ||
 		ns["default_route"] != false ||
-		!slices.Equal(strs(ns["dns_servers"]), []string{"10.99.0.1", "1.1.1.1"}) ||
-		len(ns["dns_match_domains"].([]any)) != 0 ||
+		// Split DNS: only the tenant resolver, only the account's names
+		// (the public fallback would see them outside the tunnel).
+		!slices.Equal(strs(ns["dns_servers"]), []string{"10.99.0.1"}) ||
+		!slices.Equal(strs(ns["dns_match_domains"]), []string{"wantastic.internal", "0.99.10.in-addr.arpa"}) ||
 		ns["tunnel_remote_address"] != "127.0.0.1" {
 		t.Fatalf("network settings = %v", ns)
 	}

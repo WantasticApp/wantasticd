@@ -275,6 +275,24 @@ func (m *networkSpeedManager) persist() error {
 
 var osReadFile = func(path string) ([]byte, error) { return os.ReadFile(path) }
 
+// newTelemetryBackend adds the speed-test telemetry to the host backend. In
+// the embedded core (the App Store app) no speed test runs and none is
+// reported: the backend is returned unwrapped, no manager is made (so
+// network-speed.json is never loaded), and a cache left in the App Group by
+// an older build is deleted so it cannot be reported again.
+func newTelemetryBackend(backend wusp.DataBackend, embedded bool, speedPath string) (wusp.DataBackend, *networkSpeedManager) {
+	if embedded {
+		if strings.TrimSpace(speedPath) != "" {
+			if err := os.Remove(speedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("[USP] could not delete stale speed-test cache: %v", err)
+			}
+		}
+		return backend, nil
+	}
+	speed := newNetworkSpeedManager(speedPath)
+	return &networkTelemetryBackend{backend: backend, speed: speed}, speed
+}
+
 type networkTelemetryBackend struct {
 	backend wusp.DataBackend
 	speed   *networkSpeedManager

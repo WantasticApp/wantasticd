@@ -48,6 +48,12 @@ type Device struct {
 	connectedAt time.Time
 	stopCh      chan struct{}
 
+	// hubDial is the address the hub is dialed at (under mu): the
+	// NAT64-synthesized IPv6 address of an IPv4 literal on an IPv6-only
+	// network (nat64.go), otherwise the configured endpoint; empty before
+	// the first start.
+	hubDial string
+
 	// Router port mapping for direct P2P (see startPortMapping). portMapGen
 	// numbers the mappers, so a stopped one's last report (its mapping
 	// gone) cannot clear the candidate of the one that replaced it.
@@ -151,6 +157,10 @@ func (d *Device) Start() error {
 	for i, prefix := range d.config.Interface.Addresses {
 		addrs[i] = prefix.Addr()
 	}
+
+	// On an IPv6-only network the hub's IPv4 literal is reached through
+	// NAT64 (embedded engines only; nat64.go).
+	d.refreshHubDialAddress()
 
 	tunDev, err = d.createTunnelDevice(addrs)
 
@@ -528,7 +538,7 @@ func (d *Device) applyConfig() error {
 
 	// Resolve endpoint hostname to IP if needed.
 	// WireGuard's ParseEndpoint uses netip.ParseAddrPort which only accepts literal ip:port.
-	endpointHost := d.config.Server.Endpoint
+	endpointHost := d.hubEndpoint()
 	if endpointHost != "" {
 		if _, err := netip.ParseAddr(endpointHost); err != nil {
 			// Not a literal IP — resolve DNS
@@ -860,7 +870,7 @@ func (d *Device) UsesNetstack() bool {
 // when Interface.TUNMode is set, otherwise the userspace netstack.
 func (d *Device) createTunnelDevice(addrs []netip.Addr) (tun.Device, error) {
 	// Fit the tunnel to the link that reaches the hub (lower only).
-	if linkMTU, outerIPv6 := hubLinkMTU(d.config.Server.Endpoint, d.config.Server.Port); linkMTU > 0 {
+	if linkMTU, outerIPv6 := hubLinkMTU(d.hubEndpoint(), d.config.Server.Port); linkMTU > 0 {
 		if mtu := effectiveTunnelMTU(d.config.Interface.MTU, linkMTU, outerIPv6); mtu != d.config.Interface.MTU {
 			log.Printf("Tunnel MTU %d -> %d to fit the %d-byte link to the hub", d.config.Interface.MTU, mtu, linkMTU)
 			d.mu.Lock() // NetworkSettings reads it from another goroutine

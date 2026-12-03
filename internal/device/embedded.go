@@ -50,6 +50,11 @@ type NetworkSettings struct {
 	TunnelRemoteAddress string   `json:"tunnel_remote_address"`
 }
 
+// splitDNSHost reports whether the embedded host applies split DNS: the
+// macOS and iOS app (App Store guideline 5.4). Android keeps the configured
+// DNS unchanged (its VpnService has no match-domain list).
+func splitDNSHost() bool { return runtime.GOOS == "darwin" || runtime.GOOS == "ios" }
+
 // embeddedHost is the embedded-mode state: the host's TUN fd and the routes
 // recorded in place of route commands.
 type embeddedHost struct {
@@ -357,6 +362,15 @@ func (d *Device) rebindForMove(wd *wgdevice.Device) error {
 		}
 	}
 	d.boundNetwork.Store(sockprotect.Network())
+	// Into or out of an IPv6-only network: the hub's NAT64 address changes
+	// (nat64.go), and with it the route the host keeps out of the tunnel.
+	if moved, err := d.repointHub(wd); err != nil {
+		log.Printf("Network changed: %v", err)
+	} else if moved {
+		if h := embedded.Load(); h != nil {
+			h.changed()
+		}
+	}
 	wd.SendKeepalivesToPeersWithCurrentKeypair()
 	// After BindUpdate: the port may have changed.
 	d.restartPortMapping(wd)
@@ -387,10 +401,16 @@ func (d *Device) NetworkSettings() NetworkSettings {
 		s.Addresses = append(s.Addresses, a.String())
 	}
 	dns := append([]string(nil), cfg.Interface.DNS...)
-	endpoint := cfg.Server.Endpoint
+	allowed := append([]string(nil), cfg.Server.AllowedIPs...)
+	endpoint := d.hubEndpointLocked()
 	d.mu.RUnlock()
-	for _, a := range parseDNSAddrs(dns) {
-		s.DNSServers = append(s.DNSServers, a.String())
+	if embedded.Load() != nil && splitDNSHost() {
+		// The macOS and iOS app: only the account's names go to the hub.
+		s.DNSServers, s.DNSMatchDomains = splitTenantDNS(parseDNSAddrs(dns), allowed)
+	} else {
+		for _, a := range parseDNSAddrs(dns) {
+			s.DNSServers = append(s.DNSServers, a.String())
+		}
 	}
 
 	var included, excluded []netip.Prefix

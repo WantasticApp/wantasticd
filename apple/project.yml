@@ -62,6 +62,8 @@ targets:
       - package: WantasticPackage
         product: WantasticTray
       - package: WantasticPackage
+        product: WantasticConsole
+      - package: WantasticPackage
         product: WantasticControl
       - package: WantasticPackage
         product: WantasticKit

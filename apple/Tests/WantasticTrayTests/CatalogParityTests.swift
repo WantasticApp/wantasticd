@@ -77,8 +77,20 @@ private func goCatalog() throws -> [String: [String: String]] {
         // sign-in card and the data declaration window.
         #expect(Set(swift.keys).subtracting(goStrings.keys)
                     == Set(["details.allow.vpn", "exit.connect.first"] + signInCardKeys + consentKeys + diagnosticsKeys
-                           + firewallKeys),
+                           + firewallKeys + nativeConsoleKeys + aboutLegalKeys),
                 "language \(lang)")
+    }
+}
+
+/// "Open Wantastic…": the native console window (macOS app only).
+private let nativeConsoleKeys = ["console.native", "console.native.tooltip"]
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func nativeConsoleItemIsTranslated(_ lang: String) {
+    for key in nativeConsoleKeys {
+        let text = trayCatalog[lang]?[key] ?? ""
+        #expect(!text.isEmpty, "\(lang) \(key)")
+        #expect(lang == "en" || text != trayCatalog["en"]?[key], "\(lang) \(key) is untranslated")
     }
 }
 
@@ -120,7 +132,7 @@ func signInCardIsTranslated(_ lang: String) {
 
 private let consentKeys = [
     "consent.title", "consent.collect.lead", "consent.collect", "consent.traffic.lead", "consent.traffic",
-    "consent.use.lead", "consent.use", "consent.askai", "consent.policy", "consent.continue", "consent.close",
+    "consent.use.lead", "consent.use", "consent.policy", "consent.continue", "consent.close",
     "consent.translation", "consent.menu",
 ]
 
@@ -134,7 +146,38 @@ func dataDeclarationIsComplete(_ lang: String) {
     }
     let footer = trayCatalog[lang]?["consent.translation"]
     #expect(footer?.isEmpty == (lang == "en"))
-    #expect(DataDeclaration.paragraphs(TrayStrings(lang)).count == 4)
+    #expect(DataDeclaration.paragraphs(TrayStrings(lang)).count == 3)
+    // Guideline 5.4's wording, and no Ask AI (not in the Mac app).
+    #expect(trayCatalog[lang]?["consent.askai"] == nil, "\(lang)")
+    let all = DataDeclaration.paragraphs(TrayStrings(lang)).map { $0.lead + " " + $0.text }.joined(separator: " ")
+    #expect(!all.contains("Ask AI"), "\(lang)")
+    #expect(all.contains("DNS"), "\(lang): the DNS sentence is missing")
+    // The device details name the MAC addresses the extension sends
+    // (internal/wusp/platforms desktop_darwin.go, inProcess).
+    #expect(trayCatalog[lang]?["consent.collect"]?.contains("MAC") == true, "\(lang): MAC addresses not declared")
+    if lang == "en" {
+        #expect(all.contains("While you use an exit node, all your DNS lookups go through the tunnel"))
+        #expect(all.contains("We do not sell, use, or disclose to third parties any data for any purpose."))
+    }
+}
+
+/// About › Privacy Policy, Terms of Service and Delete account… (guideline
+/// 5.1.1(i) and (v)).
+private let aboutLegalKeys = [
+    "about.privacy", "about.privacy.tooltip", "about.terms", "about.terms.tooltip",
+    "about.delete", "about.delete.tooltip",
+]
+
+@Test(arguments: ["en", "fr", "ar", "es", "de"])
+func aboutLegalItemsAreTranslated(_ lang: String) {
+    for key in aboutLegalKeys {
+        let text = trayCatalog[lang]?[key] ?? ""
+        #expect(!text.isEmpty, "\(lang) \(key)")
+        if !key.hasSuffix(".tooltip") {
+            #expect(lang == "en" || text != trayCatalog["en"]?[key], "\(lang) \(key) is untranslated")
+        }
+    }
+    #expect(trayCatalog[lang]?["about.delete"]?.hasSuffix("…") == true, "\(lang): opens a page, so it ends in …")
 }
 
 @Test func dataDeclarationAcceptanceIsVersioned() throws {

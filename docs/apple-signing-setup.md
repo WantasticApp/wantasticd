@@ -92,6 +92,115 @@ Provisioning profiles are not needed by hand: Xcode's automatic signing
 creates them for these App IDs on the first build. iOS App IDs come later,
 with the iOS app.
 
+## 4b. Doing everything on developer.apple.com instead of Xcode
+
+The same result, all from the web site, in this order. Team: **Wantastic
+LLC, 7R6PNABZ7H** (check the team name at the top right of every page).
+
+### Everything to create
+
+| Kind | Name / identifier | Type on the site |
+|---|---|---|
+| Certificate | Apple Development | Software → Apple Development |
+| Certificate | Apple Distribution | Software → Apple Distribution |
+| Certificate | Mac Installer Distribution | Software → Mac Installer Distribution |
+| Certificate | Developer ID Application | Software → Developer ID Application, **G2 Sub-CA** |
+| Certificate | Developer ID Installer | Software → Developer ID Installer, **G2 Sub-CA** |
+| App Group | `group.app.wantastic.mac` | Identifiers → App Groups |
+| App ID | `app.wantastic.mac` | Identifiers → App IDs → App, Explicit |
+| App ID | `app.wantastic.mac.tunnel` | Identifiers → App IDs → App, Explicit |
+| Device | this Mac: `MacBook Pro (Stupidoo)`, Provisioning UDID `00008103-001250C83A62001E` | Devices → macOS |
+| Profile | `Wantastic Mac Development` | macOS App Development · `app.wantastic.mac` |
+| Profile | `Wantastic Tunnel Mac Development` | macOS App Development · `app.wantastic.mac.tunnel` |
+| Profile | `Wantastic Mac App Store` | Mac App Store Connect · `app.wantastic.mac` |
+| Profile | `Wantastic Tunnel Mac App Store` | Mac App Store Connect · `app.wantastic.mac.tunnel` |
+
+The `wantasticd` download (Developer ID pkg) needs **no** profile: it uses
+no restricted entitlement. iOS identifiers and profiles come later with
+the iOS app.
+
+### A. Two certificate requests (CSR), on this Mac
+
+A certificate only works on the Mac that holds the private key made with
+its request, so make the requests **here**.
+
+1. Open **Keychain Access → Keychain Access menu → Certificate Assistant →
+   Request a Certificate From a Certificate Authority…**
+2. User Email Address: `karim@wantastic.app`. Common Name:
+   `Wantastic LLC Store`. CA Email: empty. Choose **Saved to disk**. Save
+   as `wantastic-store.certSigningRequest`.
+3. Repeat with Common Name `Wantastic LLC Developer ID`, saved as
+   `wantastic-devid.certSigningRequest`.
+
+Two requests mean two private keys: the Developer ID key is the one that
+goes to GitHub (as a `.p12`), and it must not also unlock the App Store
+certificates.
+
+### B. Revoke the old certificates
+
+**Certificates** list → click each old one → **Revoke**. All of them
+(Apple Development "Stupidoo", Apple Distribution, Mac Installer
+Distribution). None of them have their key on this Mac any more.
+
+### C. Create the five certificates
+
+**Certificates → +**, then for each row:
+
+| Choose | Upload |
+|---|---|
+| Apple Development | `wantastic-store.certSigningRequest` |
+| Apple Distribution | `wantastic-store.certSigningRequest` |
+| Mac Installer Distribution | `wantastic-store.certSigningRequest` |
+| Developer ID Application → **G2 Sub-CA (Xcode 11.4.1 or later)** | `wantastic-devid.certSigningRequest` |
+| Developer ID Installer → **G2 Sub-CA** | `wantastic-devid.certSigningRequest` |
+
+After each: **Download** the `.cer` and double-click it. It joins its key
+in the login keychain. Check in Keychain Access → My Certificates that
+each has a ▸ key under it.
+
+### D. Identifiers
+
+1. **Identifiers → +** → **App Groups** → Description `Wantastic shared`,
+   Identifier `group.app.wantastic.mac` → Register.
+2. **Identifiers → +** → **App IDs** → **App** → Platform **macOS**
+   (tick iOS too if offered; it saves work later) → Description
+   `Wantastic`, Bundle ID **Explicit** `app.wantastic.mac` → Capabilities:
+   tick **App Groups** and **Network Extensions** → Register.
+3. Same for Description `Wantastic Tunnel`, Bundle ID
+   `app.wantastic.mac.tunnel`, the same two capabilities.
+4. Open each App ID again → App Groups → **Configure** → tick
+   `group.app.wantastic.mac` → Save → Confirm.
+
+Capabilities must be set before the profiles are made; a profile made
+earlier does not pick them up (edit and regenerate it).
+
+### E. Register this Mac
+
+**Devices → +** → Platform **macOS** → Device Name `MacBook Pro
+(Stupidoo)` → Device ID (UDID) `00008103-001250C83A62001E` → Continue →
+Register. (Found in System Information → Hardware → Provisioning UDID.)
+
+### F. Four provisioning profiles
+
+**Profiles → +**, then:
+
+| Type (section) | App ID | Certificate | Device | Name |
+|---|---|---|---|---|
+| macOS App Development (Development) | `app.wantastic.mac` | Apple Development | this Mac | `Wantastic Mac Development` |
+| macOS App Development (Development) | `app.wantastic.mac.tunnel` | Apple Development | this Mac | `Wantastic Tunnel Mac Development` |
+| Mac App Store Connect (Distribution) | `app.wantastic.mac` | Apple Distribution | — | `Wantastic Mac App Store` |
+| Mac App Store Connect (Distribution) | `app.wantastic.mac.tunnel` | Apple Distribution | — | `Wantastic Tunnel Mac App Store` |
+
+If the site asks for a profile type for a **System Extension** or
+**Developer ID** on the tunnel, that is the wrong one: the App Store
+build uses an app extension (`packet-tunnel-provider`), which these
+profiles cover.
+
+Download the four `.provisionprofile` files into
+`~/Desktop/wantastic-signing/profiles/`. The lead installs them for the
+Xcode project. (Xcode's automatic signing could also make them; making
+them by hand keeps their names and contents fixed.)
+
 ## 5. Notary API key (.p8)
 
 Used by the release workflow to notarize the pkg.

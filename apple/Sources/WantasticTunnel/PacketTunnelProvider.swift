@@ -31,6 +31,11 @@ open class PacketTunnelProvider: NEPacketTunnelProvider, TunnelSettingsApplier, 
     }
 
     open override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        if let check = TunnelConfiguration.startGuard.withLock({ $0 }), let refusal = check() {
+            logger.error("start refused: \(refusal, privacy: .public)")
+            return completionHandler(NSError(domain: AppIdentity.tunnelBundleID, code: 1,
+                                             userInfo: [NSLocalizedDescriptionKey: refusal]))
+        }
         let done = Reply(completionHandler)
         let config = TunnelConfiguration.config(options: options)
         let stateDir: URL

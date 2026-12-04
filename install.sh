@@ -86,6 +86,24 @@ esac
 
 echo "Platform: $OS/$ARCH"
 
+# macOS: after the move to the Wantastic app (docs/macos-native-migration.md,
+# F19) the app's system extension runs this Mac's tunnel with the same
+# device key. Installing the daemon again would start a second tunnel with
+# that key, so stop here (the .pkg runs this script with --binary, so it
+# stops too). Removing the app first brings the daemon back. --uninstall
+# still runs: it only removes daemon leftovers.
+if [ "$OS" = "darwin" ] && [ "$UNINSTALL" != "1" ]; then
+  WT_MIGRATION_STATE="${WT_ROOT:-}/Library/Application Support/Wantastic/migration/state.json"
+  WT_NATIVE_APP="${WT_ROOT:-}/Applications/Wantastic.app"
+  if grep -Eq '"state":"(committed|done)"' "$WT_MIGRATION_STATE" 2>/dev/null &&
+    [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$WT_NATIVE_APP/Contents/Info.plist" 2>/dev/null)" = "app.wantastic.mac.direct" ]; then
+    echo "This Mac has moved to the Wantastic app ($WT_NATIVE_APP),"
+    echo "which already runs its tunnel. Nothing to install: the app updates itself."
+    echo "To go back to the command-line daemon, quit and remove the Wantastic app first."
+    exit 1
+  fi
+fi
+
 if [ "$OS" = "darwin" ] && [ "$(id -u)" != "0" ]; then
   echo "Error: on macOS the installer needs root. Run:"
   echo "  curl -fsSL ${BASE_URL:-https://get.wantastic.app}/install.sh | sudo sh"

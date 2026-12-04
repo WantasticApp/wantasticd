@@ -33,6 +33,11 @@ func (a *Agent) Connect() error {
 	if a.device.IsRunning() {
 		return nil
 	}
+	// The native app has (or is taking) this device's key: one key, one
+	// live tunnel.
+	if err := tunnelHold(); err != nil {
+		return err
+	}
 	log.Println("[API] Connect requested via IPC")
 	if err := a.device.Start(); err != nil {
 		return err

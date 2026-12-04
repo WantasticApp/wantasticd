@@ -13,9 +13,20 @@ public enum AppIdentity {
     /// The console's app-session marker (ISPApp-TunnelHub docs/app-sessions.md).
     public static let consoleClient = "app-ios"
     #else
-    public static let appBundleID = "app.wantastic.mac"
-    public static let tunnelBundleID = "app.wantastic.mac.tunnel"
-    public static let appGroup = "group.app.wantastic.mac"
+    /// The Mac app's direct (Developer ID) flavour, which has its own IDs
+    /// (docs/macos-native-migration.md 1.2). Package code gets no build flag,
+    /// so the flavour is read from the running bundle: the App Store app
+    /// (`app.wantastic.mac`, `.tunnel`) and the unit tests keep the values
+    /// below exactly as before.
+    public static let isDirect: Bool = {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        return id == "app.wantastic.mac.direct" || id.hasPrefix("app.wantastic.mac.direct.")
+    }()
+    public static let appBundleID = isDirect ? "app.wantastic.mac.direct" : "app.wantastic.mac"
+    public static let tunnelBundleID = isDirect ? "app.wantastic.mac.direct.tunnel" : "app.wantastic.mac.tunnel"
+    /// The direct group is macOS-style and team-prefixed (a sandboxed system
+    /// extension's group must start with the team ID).
+    public static let appGroup = isDirect ? "7R6PNABZ7H.app.wantastic.mac.direct" : "group.app.wantastic.mac"
     public static let platformName = "macOS"
     public static let consoleClient = "app-mac"
     #endif

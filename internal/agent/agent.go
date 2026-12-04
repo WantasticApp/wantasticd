@@ -407,6 +407,11 @@ func (a *Agent) runUpdateChecker(ctx context.Context) {
 	defer ticker.Stop()
 
 	check := func() {
+		// macOS: a step of the move to the native app takes this tick's
+		// place when it did work (docs/macos-native-migration.md 2.1).
+		if m := currentMigration(); m != nil && m.Step(ctx) {
+			return
+		}
 		latest, err := a.updater.FetchLatestVersion(ctx)
 		if err != nil {
 			// Always log: a silent failure here leaves devices stuck on old

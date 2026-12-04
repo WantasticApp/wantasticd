@@ -82,7 +82,7 @@ func (s *APIServer) handleAccounts(w http.ResponseWriter, r *http.Request) {
 // handleAccountAdd creates a key for another account and returns its claim
 // link; the claim watcher finishes the account once it is claimed.
 func (s *APIServer) handleAccountAdd(w http.ResponseWriter, r *http.Request) {
-	if !s.guard(w, r) {
+	if !s.guard(w, r) || s.accountsLocked(w) {
 		return
 	}
 	store, err := s.agent.accountStore()
@@ -107,7 +107,7 @@ func (s *APIServer) handleAccountAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *APIServer) handleAccountUse(w http.ResponseWriter, r *http.Request) {
-	if !s.guard(w, r) {
+	if !s.guard(w, r) || s.accountsLocked(w) {
 		return
 	}
 	store, err := s.agent.accountStore()
@@ -144,7 +144,7 @@ func (s *APIServer) handleAccountUse(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *APIServer) handleAccountRemove(w http.ResponseWriter, r *http.Request) {
-	if !s.guard(w, r) {
+	if !s.guard(w, r) || s.accountsLocked(w) {
 		return
 	}
 	store, err := s.agent.accountStore()
@@ -155,7 +155,7 @@ func (s *APIServer) handleAccountRemove(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *APIServer) handleAccountRename(w http.ResponseWriter, r *http.Request) {
-	if !s.guard(w, r) {
+	if !s.guard(w, r) || s.accountsLocked(w) {
 		return
 	}
 	store, err := s.agent.accountStore()

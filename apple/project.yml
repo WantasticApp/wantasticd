@@ -336,3 +336,7 @@ targets:
           PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel iOS Development
         Release:
           PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel iOS App Store
+
+# The Mac app's direct (Developer ID) flavour is in project-direct.yml
+# (WantasticDirect.xcodeproj): it alone resolves Sparkle, so the App Store
+# and iOS builds never fetch it.

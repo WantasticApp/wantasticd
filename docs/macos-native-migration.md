@@ -1,6 +1,8 @@
 # macOS: from the TUN daemon to the native app
 
-Status: design, 2026-12-04. No code changed yet. Owner decision being
+Status: **approved 2026-12-04** (owner accepted D1–D10 as recommended);
+implementation in progress, everything inert until the owner actions in
+section 7 are done (section 8 lists what exists). Owner decision being
 implemented: one `wantasticd` release changes its macOS update path. Instead
 of replacing the daemon binary, it installs the native Wantastic app
 (Developer ID, notarized, the "direct" flavour) and hands the device over to
@@ -10,8 +12,8 @@ stays separate and never updates itself (App Review 2.4.5).
 Team `7R6PNABZ7H` (Wantastic LLC). Developer ID certificates are not on this
 Mac yet. The notary key secrets (`MACOS_NOTARY_*`) are in GitHub.
 
-Decisions marked **[owner]** are recommendations (D1–D10 in section 7). Nothing is decided until
-the owner confirms them. They are collected in section 7.
+Decisions marked **[owner]** were recommendations (D1–D10 in section 7); the
+owner accepted all of them as recommended on 2026-12-04.
 
 ---
 
@@ -162,18 +164,26 @@ console sees a different app ID per flavour (cosmetic).
 ### 1.3 One codebase: how the flavours are built
 
 `apple/project.yml` is shared with the iOS team, who are adding targets now.
-Rules: **only add**. Add a package, two targets and a scheme. Do not touch
-the existing targets, the top-level `settings`, or `configs` (a top-level
-`configs:` block would change every target's configuration list, the iOS
-ones too).
+Rules: **only add**. Do not touch the existing targets, the top-level
+`settings`, or `configs` (a top-level `configs:` block would change every
+target's configuration list, the iOS ones too).
 
-New entries (outline; the implementer writes the exact YAML):
+As built (after review): the direct targets live in their own spec,
+`apple/project-direct.yml` → `WantasticDirect.xcodeproj`, so only that
+project resolves Sparkle; `Wantastic.xcodeproj` (App Store app and iOS)
+never fetches it. Sparkle is pinned with `exactVersion: "2.10.1"` and the
+resolved revision is tracked in `apple/Direct/Package.resolved`; the build
+copies it into the generated project and runs with
+`-disableAutomaticPackageResolution`, so a release builds exactly that
+revision or fails (`apple/RUNNING.md`, `scripts/build-mac-direct.sh`).
+
+The direct entries (outline; the YAML is in `project-direct.yml`):
 
 ```yaml
 packages:
-  Sparkle:                       # added
+  Sparkle:                       # project-direct.yml only
     url: https://github.com/sparkle-project/Sparkle
-    from: "2.9.0"
+    exactVersion: "2.10.1"
 
 targets:
   WantasticDirect:               # added: application, macOS
@@ -222,6 +232,14 @@ Notes for the implementer:
   the existing `PacketTunnel`. Sysex `Info.plist`: `CFBundlePackageType`
   `SYSX`, `NetworkExtension` → `NEMachServiceName`, `NEProviderClasses` →
   `com.apple.networkextension.packet-tunnel` = `$(PRODUCT_MODULE_NAME).PacketTunnel`.
+- **Each direct target has its own `Info.plist`**: `Direct/App/Info.plist`
+  for `WantasticDirect` and `Direct/Tunnel/Info.plist` for
+  `WantasticDirectTunnel`. xcodegen writes the file named in a target's
+  `info: path:` from its `properties`, so a direct target pointing at
+  `App/Info.plist` or `TunnelExtension/Info.plist` would overwrite the store
+  targets' plists with direct values (and the other way round on the next
+  generate). The direct targets therefore exclude `App/Info.plist`,
+  `App/Wantastic.entitlements` and the appex's plist from their sources.
 - App `Info.plist` adds `NSSystemExtensionUsageDescription` (the approval
   text), `SUFeedURL`, `SUPublicEDKey`, `SUEnableInstallerLauncherService`,
   `SURequireSignedFeed`, `SUVerifyUpdateBeforeExtraction`.
@@ -299,7 +317,14 @@ every hourly update tick:
 3. The rollout file `https://get.wantastic.app/mac/migration.json` exists,
    has a valid EdDSA signature (3.2), says `enabled`, and this device's
    bucket (`HashedDeviceID` → 0–99) is below `percent`. **No file means
-   off**, so M is inert until the owner publishes it.
+   off**, so M is inert until the owner publishes it. The signed
+   `issued_at` must be present, not more than a day ahead, not older than
+   60 days, and not older than the newest `issued_at` this daemon accepted
+   before (kept in `state.json` as `rollout_issued_at`, saved even when the
+   file says off). A replayed older `enabled: true` therefore cannot undo a
+   later kill switch, and a file nobody renews expires to off: while a
+   rollout runs, the owner re-runs `mac-migration.yml` at least every 60
+   days.
 4. `/Applications/Wantastic.app` is absent or is `app.wantastic.mac.direct`
    (1.2).
 5. The state machine (2.3) is not `deferred` or `done`, and not in back-off.
@@ -325,14 +350,28 @@ artifact and one key:
    the same bound as today) into `/Library/Application Support/Wantastic/migration/download/`.
 3. Verify `sparkle:edSignature` (Ed25519 over the archive bytes) with the
    public key built into the daemon (`crypto/ed25519`). Check the length.
-4. `ditto -x -k` into a staging directory **on the /Applications volume**:
-   `/Applications/.wantastic-staging-<rand>/`.
+4. `ditto -x -k` into a root-only staging directory on the same Data
+   volume as /Applications: `<state dir>/migration/staging-<rand>/` (0700).
+   Not in `/Applications`, which admins can write: an admin could swap a
+   staging directory there between the checks and the chown (a hard link
+   to a root-owned file would then be chowned to the user). The state
+   directory and `migration/` must be real directories owned by root and
+   not group- or other-writable, or the install stops. The chown (step 1
+   of 2.4) also runs here and refuses any regular file with more than one
+   link. The final rename into `/Applications` fails on EXDEV rather than
+   copy.
 5. Check the staged bundle, all of it, before anything is installed:
    - `codesign --verify --deep --strict` on the app **and** on
      `Contents/Library/SystemExtensions/app.wantastic.mac.direct.tunnel.systemextension`.
-   - `codesign --verify -R='anchor apple generic and identifier "app.wantastic.mac.direct" and certificate leaf[subject.OU] = "7R6PNABZ7H" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]'`
+   - `codesign --verify -R '=anchor apple generic and identifier "app.wantastic.mac.direct" and certificate leaf[subject.OU] = "7R6PNABZ7H" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]'`
      (Developer ID Application, our team, our ID). Same check for the
-     sysex with its identifier.
+     sysex with its identifier. The leading `=` marks the argument as
+     requirement **text** (without it codesign reads a file path). It must
+     be a separate argument after `-R`: the attached shell form
+     `-R='=anchor …'` reaches codesign as `-R==anchor …` and fails with
+     "unexpected token: =" (checked on macOS 27). The daemon passes `-R`
+     and `=<text>` as two argv elements. Exit status 3 with "failed to
+     satisfy" is a rejection; any other failure is an error, never a pass.
    - `spctl --assess --type execute -vv` must say `accepted` and
      `source=Notarized Developer ID` (the ticket is stapled, so this works
      offline).
@@ -340,6 +379,13 @@ artifact and one key:
      item. `LSMinimumSystemVersion` ≤ this macOS.
 6. Any failure: delete the staging and download directories, log it, back
    off (1 h, 4 h, 24 h), stay on the daemon.
+
+An app already at `/Applications/Wantastic.app` is used as it is (no
+download) only when it passes the same identity checks as step 5 (both
+signatures, our team's Developer ID requirement, notarization; its version
+may be newer than the item, as after a Sparkle update). Its Info.plist alone
+is never trusted: one that does not verify is replaced by a verified
+download.
 
 The daemon downloaded the archive itself, so it carries no quarantine
 attribute. Gatekeeper therefore does not assess it at first launch, which
@@ -368,8 +414,14 @@ native core use the same key. If both run, the hub sees the peer jump
 between two endpoints (the known peer-IP-jumping class), so the two never
 overlap.
 
-1. **Install** (`installed`). Rename the staged bundle into place:
-   `/Applications/.wantastic-staging-<rand>/Wantastic.app` →
+1. **Install** (`installed`). First check for a logged-in GUI user (the
+   console user, `stat -f %u /dev/console`, not root and not the login
+   window). No console user (headless Mac, login window):
+   `blocked_no_gui_user`, nothing is downloaded or installed, retried
+   hourly. The install needs the user anyway (ownership below, approvals
+   in step 3), so checking here keeps an app nobody can approve off
+   headless Macs. Then rename the staged bundle into place:
+   `<state dir>/migration/staging-<rand>/Wantastic.app` →
    `/Applications/Wantastic.app`. This is one `rename(2)` on one volume, so
    the path never holds half an app. Owner: the console user, group
    `admin`, modes as `ditto` left them (what a Finder drag-install gives).
@@ -380,9 +432,9 @@ overlap.
 2. **Open the app for the user** (`waiting_user`). The running Go tray (a
    user process) runs `open -b app.wantastic.mac.direct --args --migrate`.
    Without a tray (`no-tray`), the daemon runs `launchctl asuser <console
-   uid> /usr/bin/open -b … --args --migrate`. No console user (headless
-   Mac, login window): `blocked_no_gui_user`, retried hourly. The daemon
-   never opens UI itself.
+   uid> /usr/bin/open -b … --args --migrate`. The daemon never opens UI
+   itself. (The console-user check is in step 1, before anything is
+   installed.)
 3. **The app in migration mode**. It shows one window, "Wantastic is
    moving to the new app", with what will happen and what the user must
    approve, and does not add its menu-bar item yet (two icons would
@@ -449,8 +501,23 @@ overlap.
    script again.
 
 **Abort and lease expiry.** If the lease runs out without a commit, if
-`/api/migration/abort` is called, or if the commit checks fail: the
-daemon brings its tunnel back up and the state returns to `ready`. The app
+`/api/migration/abort` is called, if `release` fails, if the commit checks
+fail, or if the daemon restarts while `released`: the daemon rolls back,
+always in this order (one key, one live tunnel):
+1. it marks the state `rolling_back` (still `released`: its Connect stays
+   refused, a commit is refused, and the system extension refuses to start
+   the native tunnel);
+2. it stops the direct app's VPN service itself, as root
+   (`scutil --nc stop <id>` for each `[VPN:app.wantastic.mac.direct]`
+   service, never the store app's), and waits up to 20 s until
+   `scutil --nc list` reports it `Disconnected` (or `Invalid`, or no such
+   service);
+3. only then it saves the aborted state;
+4. and only then brings its own tunnel back.
+
+When step 2 cannot confirm the stop, the daemon's tunnel stays down and the
+rollback is retried every 30 s (at daemon start: the daemon waits without a
+tunnel and rechecks every 15 s). The state returns to `ready`. The app
 stops the native tunnel if it started it. After 3 failed attempts the
 state becomes `waiting_user` with back-off and the error shows in the
 window. The lease runs in the daemon, so a crashed or quit app can never
@@ -723,7 +790,7 @@ needs a new patch tag.
 | F5 | Download cut, disk full, bad signature, wrong team, not notarized | Staging deleted, back-off. `/Applications` untouched (one rename, after all checks) |
 | F6 | `/Applications/Wantastic.app` is the MAS app or another bundle | `blocked_foreign_app`. Never overwritten |
 | F7 | User moves the app out of /Applications | Activation fails (the system requires /Applications). The app asks to move itself back. Daemon unaffected |
-| F8 | Native tunnel does not come up after `released` | Lease (180 s) or abort brings the daemon back. Hub sees a short gap, never two endpoints |
+| F8 | Native tunnel does not come up after `released` | Lease (180 s) or abort brings the daemon back, after the daemon stopped the native VPN service and saw it Disconnected (2.4, abort). Hub sees a short gap, never two endpoints |
 | F9 | Power loss or crash mid-handover | `state.json` on disk. Daemon restarts in `released` → back up. In `committed` → reruns the idempotent finish script and keeps its tunnel down |
 | F10 | `willCompleteAfterReboot` | Daemon stays live until after the reboot. The migration continues after it |
 | F11 | File exception refused on some macOS | Copy variant (2.5). Found in testing, not in the field: the app checks `migrate.check` before `ready` |
@@ -734,6 +801,7 @@ needs a new patch tag.
 | F16 | Sysex replacement on update stalls | Tunnel stays on the old sysex. Tray row. Retried on the next launch |
 | F17 | Mac with daemon **and** MAS app | Not migrated. Owner decision (D6) |
 | F18 | CDN serves an old appcast | Short cache on `mac/*` (action A5). Daemon and Sparkle both only move to a version higher than their own |
+| F19 | After migration, `install.sh` or the old `wantastic-macos.pkg` is run again and would start a second tunnel with the same WireGuard key | `install.sh` and pkgs built from now on (the pkg runs `install.sh --binary`) stop before installing. A pkg built before release M ships an older daemon without this guard: that daemon runs its tunnel until its first self-update brings the guard (at most an hour); `migrate-finish.sh` is not rerun for it. From M on, the daemon refuses to bring its tunnel up while `migration/state.json` says `released`, or says `committed` or `done` unless the native tunnel is positively gone: `systemextensionsctl list` readable and without our extension `[activated enabled]`, and `scutil --nc list` readable and without a direct VPN service up (`committed`: it reruns the finish script; `released` after a restart: the rollback of 2.4, native tunnel stopped first). A tool error is not evidence, so it keeps holding. The app bundle on disk is not used for this decision (the extension runs apart from it). It stays alive without a tunnel, so launchd does not respawn it in a loop. A missing or unreadable `state.json` fails open on the daemon side; the system extension fails closed instead: it refuses to start its tunnel while the daemon's LaunchDaemon plist exists (or cannot be checked) unless the state is `released` (not rolling back), `committed` or `done` (`ExtensionStartGuard`). `install.sh --uninstall` is not blocked. The embedded core never runs this check |
 
 ### 5.2 Tests
 
@@ -924,3 +992,57 @@ activated):**
   archive formats): https://sparkle-project.org/documentation/publishing/
 - Sparkle in sandboxed apps (`SUEnableInstallerLauncherService`,
   mach-lookup exceptions): https://sparkle-project.org/documentation/sandboxing/
+
+---
+
+## 8. Implementation status (2026-12-04)
+
+Off by default, twice over: the daemon carries no Sparkle public key yet
+(`update.NativeAppPublicEDKey` is empty, so even `migrate --now` refuses),
+and with a key nothing happens until a signed `mac/migration.json` includes
+the device. The release jobs need `MACOS_SIGNING=apple` and
+`MACOS_NATIVE=on`.
+
+**Turning the daemon side on (the ldflags switch).** The daemon's key is a
+link-time value, deliberately not wired into any build yet. When the owner
+has created the Sparkle key (A4) and decides to turn the migration on, the
+darwin daemon builds alone (`build-darwin` and its Intel fallback in
+`release.yml`, `scripts/build-darwin*.sh`) add
+
+```sh
+-ldflags "... -X wantastic-agent/internal/update.NativeAppPublicEDKey=$SPARKLE_PUBLIC_ED_KEY"
+```
+
+with `SPARKLE_PUBLIC_ED_KEY` the repository variable (the public key, not a
+secret). Linux and Windows builds must not get it (they have no migrator,
+so it would be inert, but keep the builds identical to today). That change
+is a reviewed build-script change of its own, not part of this work. After
+it, nothing happens until `mac-migration.yml` publishes a signed
+`mac/migration.json` that includes the device; `wantasticd migrate --now`
+then works on test Macs. Check a build with
+`strings wantasticd | grep <first characters of the key>`.
+
+| Part | Where | State |
+|---|---|---|
+| Appcast client (signed feed, EdDSA archive check, item selection), rollout file, bucket, version scheme | `internal/update/native_feed.go`, `native_rollout.go` | done, unit tests (all platforms) |
+| State machine (back-off, reprompts 0/1/3/7/14 days, deferral at 14 days, lease, release limit, 3 attempts) | `internal/update/migration_state.go` | done, unit tests |
+| Download, verify (codesign, Developer ID requirement, spctl), install by rename, chown, `.device-id` seed, token, open the app, handover API, independent commit checks, finish script, startup hold (F9, F19) | `internal/update/native_darwin.go`, `migrate-finish.sh` | done; tests with fakes, real codesign/spctl against fixtures (ad-hoc dry run), finish script in a temp root |
+| Agent wiring: migration step before the update, `/api/migration/*`, status object, Connect and account changes refused while held | `internal/agent/migration.go` | done; only the darwin root daemon sets a migration |
+| `wantasticd migrate --status / --now [--beta] / --abort`; tunnel hold at daemon start | `cmd/wantasticd/migrate_*.go` | done |
+| `install.sh` stops on a migrated Mac (F19) | `install.sh` | done, test |
+| `state.check` core op (read-only check of a state directory, for `migrate.check`) | `internal/embedcore/ops_statecheck.go` | done, test |
+| Direct targets (app + system extension, own Info.plists and entitlements), Sparkle package pinned to 2.10.1 | `apple/project-direct.yml` (own project), `apple/Direct/`, `apple/Direct/Package.resolved` | build Debug unsigned; store and iOS projects no longer reference Sparkle |
+| Review fixes: rollback stops and confirms the native VPN down before the daemon reconnects; on-demand after `done` when the daemon was always-on; root-only staging; installed app fully verified; live appcast verified before re-signing; extension start guard (fail closed); `ready` no longer a dead end; rollout `issued_at` freshness and floor; quiet-time install from VPN status | `internal/update/native_darwin.go`, `native_rollout.go`, `tools/macfeed`, `apple/Sources/WantasticDirectKit/TwoTunnelGuard.swift`, `apple/Direct/` | unit tests (fakes); untested on hardware |
+| System extension: `startSystemExtensionMode`, state dir override, XPC service with peer code requirement | `apple/Direct/Tunnel/` | compiles; untested on a real activation (T12+) |
+| App: activation every launch with replacement policy, Sparkle updater (off without a key), migration window and flow, XPC claims | `apple/Direct/App/`, `apple/Sources/WantasticDirectKit/` | flow, policies and copy-variant import unit-tested; UI untested |
+| Release: `build-mac-direct`, `build-mac-appstore`, `publish-mac-direct`; `mac-migration.yml`; `scripts/build-mac-direct.sh`; `tools/macfeed` | `.github/workflows/`, `scripts/`, `tools/macfeed/` | written, never run (needs the secrets) |
+
+The sandboxed app cannot read `migration/state.json` (the state directory
+is root 0700): it reads the state from the daemon's `/api/status` and, once
+activated, from the system extension (`migrate.state` over XPC).
+
+Not done yet: the Go tray's "Finish moving…" row and reprompt notification
+(the daemon opens the app with `launchctl asuser … open` instead), the
+"both apps installed" cross-detection (1.2), the tray note for daemon +
+App Store Macs (D6), the copy-variant import wired into the system extension
+(the code and tests exist in `WantasticDirectKit`), and `docs/downloads.md`.

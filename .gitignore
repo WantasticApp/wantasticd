@@ -94,6 +94,9 @@ apple/core/
 # The macOS Xcode project is generated from apple/project.yml (xcodegen);
 # apple/build/ holds local app builds (RUNNING.md).
 apple/Wantastic.xcodeproj/
+# The direct flavour's project (apple/project-direct.yml); its pinned
+# Sparkle resolution is tracked as apple/Direct/Package.resolved.
+apple/WantasticDirect.xcodeproj/
 apple/build/
 # Xcode's per-user SwiftPM state for the apple package.
 apple/.swiftpm/

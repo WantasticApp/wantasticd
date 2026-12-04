@@ -1,0 +1,57 @@
+name: Mac migration rollout
+
+# The owner's switch for the macOS daemon-to-native-app migration
+# (docs/macos-native-migration.md 2.1 and 6): signs and publishes
+# https://get.wantastic.app/mac/migration.json with the Sparkle key. No file
+# means off; enabled=false is the kill switch. Releases never write it.
+on:
+  workflow_dispatch:
+    inputs:
+      enabled:
+        description: Migration on
+        type: boolean
+        default: false
+      percent:
+        description: Devices included (0-100)
+        type: number
+        default: 0
+      channel:
+        description: Appcast channel daemons install from (empty = default, beta = test builds)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  rollout:
+    if: vars.MACOS_NATIVE == 'on'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.12'
+      - name: Sign migration.json
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          ENABLED: ${{ inputs.enabled }}
+          PERCENT: ${{ inputs.percent }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -eu
+          mkdir -p mac
+          flag=""
+          [ "$ENABLED" = "true" ] && flag="--enabled"
+          go run ./tools/macfeed rollout $flag --percent "$PERCENT" --channel "$CHANNEL" > mac/migration.json
+          go run ./tools/macfeed verify-rollout --pub "$SPARKLE_PUBLIC_ED_KEY" mac/migration.json
+      - name: Upload to R2
+        uses: ryand56/r2-upload-action@latest
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT }}
+          r2-access-key-id: ${{ secrets.ACCESSKEYID }}
+          r2-secret-access-key: ${{ secrets.SECRETACCESSKEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: mac
+          destination-dir: mac

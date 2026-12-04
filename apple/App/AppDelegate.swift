@@ -31,6 +31,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// configuration), no claim key, login QR code or network request.
     /// Closing the window quits.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if WANTASTIC_DIRECT
+        // The direct (Developer ID) flavour: self-update, the system
+        // extension and, when the daemon installed this app, the move from
+        // the daemon first (Direct/App/DirectLaunch.swift).
+        if DirectLaunch.shared.launch(proceed: { [weak self] in self?.applicationDidFinishLaunching(notification) }) {
+            return
+        }
+        #endif
         if DataDeclaration.isAccepted() {
             start()
             return
@@ -52,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A sign-in's configuration rides on the start only until the core
         // has saved one; after that it would undo an account switch.
         let controller = TunnelController(needsStartConfig: {
-            stateDir.map { !SignIn.isSignedIn(stateDir: $0) } ?? true
+            stateDir.map { !Self.isSignedIn(stateDir: $0) } ?? true
         })
         let tray = TrayMenu(controller: controller)
         tray.openConsoleWindow = { [weak self] in self?.showConsole() }
@@ -110,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             logger.error("no App Group container: \(String(describing: error), privacy: .public)")
             return
         }
-        if SignIn.isSignedIn(stateDir: stateDir) { return }
+        if Self.isSignedIn(stateDir: stateDir) { return }
         let key: ClaimKey
         do {
             key = try SignIn.loadOrCreateKey(stateDir: stateDir)
@@ -125,7 +133,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // wait runs on a thread of its own. The app links the Go core only
         // for these two sessionless ops; the tunnel's core runs in the
         // extension.
+        #if WANTASTIC_DIRECT
+        // The claim runs in the system extension, against its device ID
+        // (docs/macos-native-migration.md 1.4).
+        let waiter = ClaimWaiter(key: key, stateDir: stateDir.path, request: { DirectTunnelClient.shared.requestSync($0) })
+        #else
         let waiter = ClaimWaiter(key: key, stateDir: stateDir.path, request: { GoCoreEngine.shared.request($0) })
+        #endif
         self.waiter = waiter
         let logger = self.logger
         let thread = Thread { [weak self] in
@@ -135,6 +149,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         thread.name = "app.wantastic.mac.claim"
         thread.start()
+    }
+
+    /// Whether the tunnel's core has an account configuration. The direct
+    /// flavour's system extension keeps it where the app cannot read, so
+    /// it is asked over XPC; when it cannot answer, the app does not start
+    /// a claim of its own.
+    nonisolated private static func isSignedIn(stateDir: URL) -> Bool {
+        #if WANTASTIC_DIRECT
+        return DirectTunnelClient.shared.hasConfig() ?? true
+        #else
+        return SignIn.isSignedIn(stateDir: stateDir)
+        #endif
     }
 
     private func signedIn(_ config: String) async {
@@ -157,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: ConsoleHost {
     /// This Mac's device key while its tunnel is signed in to an account.
     var thisMacPublicKey: String? {
-        guard let stateDir = try? TunnelConfiguration.stateDirectory(), SignIn.isSignedIn(stateDir: stateDir) else {
+        guard let stateDir = try? TunnelConfiguration.stateDirectory(), Self.isSignedIn(stateDir: stateDir) else {
             return nil
         }
         if let key = controller?.status?.pubKey, !key.isEmpty { return key }

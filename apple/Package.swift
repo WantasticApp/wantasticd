@@ -16,6 +16,9 @@ let package = Package(
         .library(name: "WantasticConsoleAPI", targets: ["WantasticConsoleAPI"]),
         .library(name: "WantasticConsole", targets: ["WantasticConsole"]),
         .library(name: "WantasticAppModel", targets: ["WantasticAppModel"]),
+        // The Mac app's direct (Developer ID) flavour only
+        // (docs/macos-native-migration.md); the App Store targets never link it.
+        .library(name: "WantasticDirectKit", targets: ["WantasticDirectKit"]),
     ],
     targets: [
         .target(name: "WantasticKit"),
@@ -42,6 +45,10 @@ let package = Package(
         .testTarget(name: "WantasticConsoleAPITests", dependencies: ["WantasticConsoleAPI"]),
         .testTarget(name: "WantasticConsoleTests", dependencies: ["WantasticConsole", "WantasticConsoleAPI"]),
         .testTarget(name: "WantasticAppModelTests", dependencies: ["WantasticAppModel"]),
+        // The direct flavour's handover, identity import, update and XPC
+        // policies: Foundation only, so `swift test` covers them.
+        .target(name: "WantasticDirectKit"),
+        .testTarget(name: "WantasticDirectKitTests", dependencies: ["WantasticDirectKit"]),
     ]
 )
 

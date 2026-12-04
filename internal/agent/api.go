@@ -57,6 +57,8 @@ func NewAPIServer(a *Agent) *APIServer {
 	mux.HandleFunc("/api/accounts/use", s.handleAccountUse)
 	mux.HandleFunc("/api/accounts/remove", s.handleAccountRemove)
 	mux.HandleFunc("/api/accounts/rename", s.handleAccountRename)
+	// The macOS migration's handover (404 unless the daemon set one).
+	mux.HandleFunc("/api/migration/", s.handleMigration)
 
 	s.server = &http.Server{
 		Addr:    "127.0.0.1:9034",
@@ -164,6 +166,9 @@ type StatusResponse struct {
 	// Claim is set while the device waits to be added to an account (no
 	// login yet); the tray's Log in opens Claim.URL.
 	Claim *ClaimStatus `json:"claim,omitempty"`
+	// Migration is the macOS move to the native app (state, since, last
+	// error); absent elsewhere and before anything happened.
+	Migration any `json:"migration,omitempty"`
 
 	// HubLastHandshake is the unix time of the last WireGuard handshake with
 	// the Wantastic server peer (0 = none yet); HubHandshakeAgeSec is its age
@@ -276,6 +281,9 @@ func (s *APIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		status.LocalAccess = false // never active without host routing
 	}
 	status.Gateway = tunnelGateway(s.agent.config.Interface.DNS)
+	if m := currentMigration(); m != nil {
+		status.Migration = m.Status()
+	}
 	if status.DeviceRunning {
 		if started := s.agent.device.ConnectedAt(); !started.IsZero() {
 			status.TunnelStartedAt = started.Unix()

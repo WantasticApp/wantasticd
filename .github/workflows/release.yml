@@ -390,3 +390,180 @@ jobs:
           r2-bucket: ${{ secrets.R2_BUCKET }}
           source-dir: root_upload
           destination-dir: ./
+
+  # ---------------------------------------------------------------------
+  # The native Mac app, direct (Developer ID) flavour
+  # (docs/macos-native-migration.md 4.1). Inert until the owner sets the
+  # repository variables MACOS_SIGNING=apple and MACOS_NATIVE=on and the
+  # secrets exist (Developer ID certificate and profiles, notary key,
+  # SPARKLE_ED_PRIVATE_KEY; variable SPARKLE_PUBLIC_ED_KEY). Separate from
+  # `publish` on purpose: a failed Mac build never blocks Linux, Windows or
+  # the daemon, and /latest behaves as before. The artifact names do not
+  # match `dist-*`, so `publish` never picks them up.
+  # ---------------------------------------------------------------------
+  build-mac-direct:
+    needs: create-release
+    if: vars.MACOS_SIGNING == 'apple' && vars.MACOS_NATIVE == 'on'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Tools
+        run: brew install xcodegen
+      - name: Developer ID identity, profiles and notary key
+        env:
+          APP_P12: ${{ secrets.MACOS_APP_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APP_PROFILE: ${{ secrets.MACOS_DIRECT_APP_PROFILE }}
+          TUNNEL_PROFILE: ${{ secrets.MACOS_DIRECT_TUNNEL_PROFILE }}
+          NOTARY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -eu
+          [ -n "$APP_P12" ] && [ -n "$APP_PROFILE" ] && [ -n "$TUNNEL_PROFILE" ] && [ -n "$NOTARY_P8" ] || {
+            echo "::error::Developer ID certificate, direct profiles or notary key missing"; exit 1; }
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PW=$(openssl rand -hex 16)
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          echo "$APP_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          APP_ID=$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          [ -n "$APP_ID" ] || { echo "::error::Developer ID Application identity not found"; exit 1; }
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            echo "$APP_PROFILE" | base64 --decode > "$dir/wantastic-direct-app.provisionprofile"
+            echo "$TUNNEL_PROFILE" | base64 --decode > "$dir/wantastic-direct-tunnel.provisionprofile"
+          done
+          # The Developer ID profiles must allow the -systemextension values.
+          security cms -D -i "$HOME/Library/MobileDevice/Provisioning Profiles/wantastic-direct-app.provisionprofile" | grep -q packet-tunnel-provider-systemextension \
+            || { echo "::error::the direct app profile lacks packet-tunnel-provider-systemextension"; exit 1; }
+          echo "$NOTARY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "MACOS_APP_IDENTITY=$APP_ID"
+            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8"
+            echo "NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "NOTARY_ISSUER=$NOTARY_ISSUER"
+          } >> "$GITHUB_ENV"
+      - name: Build, check, notarize and package
+        env:
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: sh scripts/build-mac-direct.sh "${{ github.ref_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macnative-direct
+          path: dist-mac/
+          if-no-files-found: error
+
+  # A build check of the App Store flavour (the store upload stays manual
+  # from Xcode until MACOS_APPSTORE_UPLOAD exists; docs/app-store/checklist.md).
+  build-mac-appstore:
+    needs: create-release
+    if: vars.MACOS_NATIVE == 'on'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Build the store app (unsigned)
+        run: |
+          brew install xcodegen
+          make apple-core
+          (cd apple && xcodegen generate)
+          xcodebuild build -project apple/Wantastic.xcodeproj -scheme Wantastic -configuration Release \
+            -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO
+
+  publish-mac-direct:
+    needs: [publish, build-mac-direct]
+    if: needs.build-mac-direct.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: macnative-direct
+          path: dist-mac
+      - name: Check tag is still newest
+        id: newest-tag
+        run: |
+          git fetch --tags --force
+          NEWEST_TAG="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
+          if [ "$NEWEST_TAG" = "${{ github.ref_name }}" ]; then
+            echo "is_newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_newest=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Stage versioned files
+        run: |
+          mkdir -p versioned latest-dmg mac
+          cp dist-mac/Wantastic-macos-*.zip dist-mac/Wantastic.dmg versioned/
+          cp dist-mac/Wantastic.dmg latest-dmg/
+      # 1. The immutable versioned archive and DMG.
+      - name: Upload to R2 (versioned)
+        uses: ryand56/r2-upload-action@latest
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT }}
+          r2-access-key-id: ${{ secrets.ACCESSKEYID }}
+          r2-secret-access-key: ${{ secrets.SECRETACCESSKEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: versioned
+          destination-dir: ${{ github.ref_name }}
+      - name: Upload the website DMG (latest)
+        if: steps.newest-tag.outputs.is_newest == 'true'
+        uses: ryand56/r2-upload-action@latest
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT }}
+          r2-access-key-id: ${{ secrets.ACCESSKEYID }}
+          r2-secret-access-key: ${{ secrets.SECRETACCESSKEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: latest-dmg
+          destination-dir: latest
+      # 2. Last: the appcast, which native apps and migrating daemons read,
+      #    after everything it points at is live. mac/migration.json is never
+      #    written here (mac-migration.yml, owner only).
+      - name: Appcast
+        if: steps.newest-tag.outputs.is_newest == 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          set -eu
+          # Only a 404 means "first release, no feed yet". Any other failure
+          # stops the job: building a new feed then would drop every old
+          # item. The live feed must verify with the public key before its
+          # items are signed again (macfeed refuses otherwise).
+          code=$(curl -sS -o current.xml -w '%{http_code}' "https://get.wantastic.app/mac/appcast.xml?v=${{ github.run_id }}") || {
+            echo "::error::fetching the live appcast failed"; exit 1; }
+          case "$code" in
+            200) ;;
+            404) rm -f current.xml ;;
+            *) echo "::error::live appcast: HTTP $code"; exit 1 ;;
+          esac
+          go run ./tools/macfeed appcast --current current.xml --pub "$SPARKLE_PUBLIC_ED_KEY" --item dist-mac/appcast-item.xml --keep 10 > mac/appcast.xml
+          go run ./tools/macfeed verify-feed --pub "$SPARKLE_PUBLIC_ED_KEY" mac/appcast.xml
+      - name: Upload the appcast
+        if: steps.newest-tag.outputs.is_newest == 'true'
+        uses: ryand56/r2-upload-action@latest
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT }}
+          r2-access-key-id: ${{ secrets.ACCESSKEYID }}
+          r2-secret-access-key: ${{ secrets.SECRETACCESSKEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: mac
+          destination-dir: mac

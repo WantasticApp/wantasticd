@@ -1,0 +1,204 @@
+# The Mac app's direct (Developer ID, notarized) flavour: the menu-bar app
+# with a system extension, Sparkle self-update and the move from the
+# wantasticd daemon (docs/macos-native-migration.md). A project of its own
+# so that only this flavour resolves Sparkle: Wantastic.xcodeproj
+# (project.yml: the App Store app and iOS) never fetches it. Generate with
+#
+#   cd apple && xcodegen generate --spec project-direct.yml
+#   mkdir -p WantasticDirect.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+#   cp Direct/Package.resolved WantasticDirect.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+#
+# and build with -disableAutomaticPackageResolution, so the build uses
+# exactly the pinned Sparkle revision (Direct/Package.resolved, tracked)
+# and fails rather than resolve anything else (RUNNING.md,
+# scripts/build-mac-direct.sh). WantasticDirect.xcodeproj is gitignored.
+name: WantasticDirect
+
+options:
+  bundleIdPrefix: app.wantastic
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+packages:
+  WantasticPackage:
+    path: .
+  # Sparkle 2, pinned to one release (the signed-feed format the daemon's
+  # internal/update reads was taken from this version's source). Updating
+  # it: change the version here, regenerate, resolve once without
+  # -disableAutomaticPackageResolution, and commit the new
+  # Direct/Package.resolved after review.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.10.1"
+
+# The same project settings as project.yml (macOS only).
+settings:
+  base:
+    DEVELOPMENT_TEAM: 7R6PNABZ7H
+    CODE_SIGN_STYLE: Manual
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_DEBUG_DYLIB: NO
+  configs:
+    Debug:
+      CODE_SIGN_IDENTITY: Apple Development
+    Release:
+      CODE_SIGN_IDENTITY: Developer ID Application
+
+targets:
+  # ---------------------------------------------------------------------
+  # macOS, direct (Developer ID, notarized) flavour: the same app with a
+  # system extension instead of the appex, Sparkle self-update and the move
+  # from the wantasticd daemon (docs/macos-native-migration.md). Its own
+  # bundle IDs, App Group, Info.plists and entitlements; the App Store
+  # targets (project.yml) are unchanged. Until the Developer ID certificates and
+  # profiles exist, build it with CODE_SIGNING_ALLOWED=NO.
+  # ---------------------------------------------------------------------
+  WantasticDirect:
+    type: application
+    platform: macOS
+    sources:
+      # The store app's sources; its Info.plist and entitlements are the
+      # store's (xcodegen writes Direct/App/Info.plist for this target).
+      - path: App
+        excludes:
+          - Info.plist
+          - Wantastic.entitlements
+      - path: Direct/App
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: ../docs/app-store/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      # A system-extension target embeds in Contents/Library/SystemExtensions.
+      - target: WantasticDirectTunnel
+        embed: true
+        codeSign: true
+      - package: Sparkle
+      - package: WantasticPackage
+        product: WantasticTray
+      - package: WantasticPackage
+        product: WantasticConsole
+      - package: WantasticPackage
+        product: WantasticControl
+      - package: WantasticPackage
+        product: WantasticKit
+      - package: WantasticPackage
+        product: WantasticTunnel
+      - package: WantasticPackage
+        product: WantasticDirectKit
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: NetworkExtension.framework
+      - sdk: SystemExtensions.framework
+      - sdk: ServiceManagement.framework
+    info:
+      path: Direct/App/Info.plist
+      properties:
+        CFBundleDisplayName: Wantastic
+        CFBundleName: Wantastic
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.utilities
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSUIElement: true
+        NSHumanReadableCopyright: © 2026 Wantastic LLC
+        NSPrincipalClass: NSApplication
+        ITSAppUsesNonExemptEncryption: true
+        NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
+        # The system extension approval (System Settings).
+        NSSystemExtensionUsageDescription: Wantastic's network extension connects this Mac to your Wantastic network, also while no one is logged in.
+        # Sparkle (docs 3.1). SUPublicEDKey comes from SPARKLE_PUBLIC_ED_KEY
+        # (owner action A4); while it is empty the updater stays off.
+        SUFeedURL: https://get.wantastic.app/mac/appcast.xml
+        SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
+        SURequireSignedFeed: true
+        SUVerifyUpdateBeforeExtraction: true
+        SUEnableInstallerLauncherService: true
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 21600
+        SUEnableSystemProfiling: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.mac.direct
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WANTASTIC_DIRECT
+        SPARKLE_PUBLIC_ED_KEY: ""
+        LIBRARY_SEARCH_PATHS: $(inherited) $(PROJECT_DIR)/core
+        OTHER_LDFLAGS: $(inherited) -lwantastic -lresolv
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          # Beside the store build: never /Applications/Wantastic.app.
+          PRODUCT_NAME: Wantastic Direct
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_ENTITLEMENTS: Direct/App/Debug.entitlements
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Direct Mac Development
+        Release:
+          PRODUCT_NAME: Wantastic
+          CODE_SIGN_IDENTITY: Developer ID Application
+          CODE_SIGN_ENTITLEMENTS: Direct/App/Release.entitlements
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Direct Developer ID
+
+  WantasticDirectTunnel:
+    type: system-extension
+    platform: macOS
+    sources:
+      # The same principal class as the appex (WantasticTunnel.PacketTunnelProvider).
+      - path: TunnelExtension/PacketTunnel.swift
+      - path: Direct/Tunnel
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: ../docs/app-store/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: WantasticPackage
+        product: WantasticTunnel
+      - package: WantasticPackage
+        product: WantasticDirectKit
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: NetworkExtension.framework
+    info:
+      path: Direct/Tunnel/Info.plist
+      properties:
+        CFBundleDisplayName: Wantastic Tunnel
+        CFBundlePackageType: SYSX
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
+        NetworkExtension:
+          # An immediate child of the team-prefixed App Group.
+          NEMachServiceName: 7R6PNABZ7H.app.wantastic.mac.direct.tunnel
+          NEProviderClasses:
+            com.apple.networkextension.packet-tunnel: $(PRODUCT_MODULE_NAME).PacketTunnel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.mac.direct.tunnel
+        # The system requires the bundle to be named <bundle ID>.systemextension.
+        PRODUCT_NAME: app.wantastic.mac.direct.tunnel
+        PRODUCT_MODULE_NAME: WantasticTunnelExtension
+        LIBRARY_SEARCH_PATHS: $(inherited) $(PROJECT_DIR)/core
+        OTHER_LDFLAGS: $(inherited) -lwantastic -lresolv
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_ENTITLEMENTS: Direct/Tunnel/Debug.entitlements
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Direct Tunnel Mac Development
+        Release:
+          CODE_SIGN_IDENTITY: Developer ID Application
+          CODE_SIGN_ENTITLEMENTS: Direct/Tunnel/Release.entitlements
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Direct Tunnel Developer ID

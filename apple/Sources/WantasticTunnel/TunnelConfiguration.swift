@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WantasticKit
 
 /// Where the extension finds the account config and its state directory.
@@ -27,6 +28,9 @@ public enum TunnelConfiguration {
     /// flags. File protection stays the default (until first unlock), so
     /// on-demand and boot starts still read the config.
     public static func stateDirectory(appGroup: String = appGroup) throws -> URL {
+        if let url = stateDirectoryOverride.withLock({ $0 }) {
+            return url
+        }
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
             throw Failure.noAppGroup(appGroup)
         }
@@ -35,6 +39,20 @@ public enum TunnelConfiguration {
         #endif
         return url
     }
+
+    /// Replaces the App Group container as the state directory when set.
+    /// Only the Mac's direct-flavour system extension sets it, once at start
+    /// (Direct/Tunnel/main.swift): it runs as root, where an App Group
+    /// container is not shared with the app, and keeps its state in the
+    /// daemon's directory (docs/macos-native-migration.md 1.4). nil, the
+    /// default everywhere else, keeps the App Group container.
+    public static let stateDirectoryOverride = OSAllocatedUnfairLock<URL?>(initialState: nil)
+
+    /// Asked before every tunnel start when set: a non-nil answer refuses
+    /// the start with that text. Only the Mac's direct-flavour system
+    /// extension sets it (Direct/Tunnel/main.swift: the daemon may still own
+    /// the device key). nil, the default everywhere else, never refuses.
+    public static let startGuard = OSAllocatedUnfairLock<(@Sendable () -> String?)?>(initialState: nil)
 
     /// Marks a directory (and so everything in it) as not backed up. Best
     /// effort: a failure leaves the directory usable, and the next call tries

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The direct system extension, Debug (Apple Development): the same as
+     Release except the Network Extension value has no -systemextension
+     suffix (docs/macos-native-migration.md 1.3). -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>7R6PNABZ7H.app.wantastic.mac.direct</string>
+	</array>
+	<key>com.apple.developer.networking.networkextension</key>
+	<array>
+		<string>packet-tunnel-provider</string>
+	</array>
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
+	<array>
+		<string>/Library/Application Support/Wantastic/</string>
+	</array>
+	<!-- Read-only: the start guard checks whether the wantasticd daemon is
+	     installed (WantasticDirectKit ExtensionStartGuard). -->
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/Library/LaunchDaemons/com.wantastic.wantasticd.plist</string>
+	</array>
+</dict>
+</plist>

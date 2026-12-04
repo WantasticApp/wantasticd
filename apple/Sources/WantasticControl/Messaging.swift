@@ -276,8 +276,14 @@ public final class SystemTunnel: TunnelManaging {
             throw ControlError.configurationGone
         }
         guard manager.protocolConfiguration != nil else { throw ControlError.configurationGone }
-        if !manager.isEnabled {
+        let restoreOnDemand = UserDefaults.standard.bool(forKey: Self.keepOnDemandKey) && !manager.isOnDemandEnabled
+        if !manager.isEnabled || restoreOnDemand {
             manager.isEnabled = true
+            if restoreOnDemand {
+                // A Connect after a Disconnect brings the always-on rule back.
+                manager.onDemandRules = [NEOnDemandRuleConnect()]
+                manager.isOnDemandEnabled = true
+            }
             do {
                 try await manager.saveToPreferences()
                 try await manager.loadFromPreferences()
@@ -294,6 +300,23 @@ public final class SystemTunnel: TunnelManaging {
     }
 
     public func stop() {
+        // The Mac app's direct flavour keeps an on-demand Connect rule after
+        // the move from the daemon (WantasticDirectKit OnDemandPolicy): a
+        // Disconnect turns it off first, or the system would reconnect at
+        // once. Nothing else sets this key.
+        if UserDefaults.standard.bool(forKey: Self.keepOnDemandKey), manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            let manager = self.manager
+            Task { @MainActor in
+                try? await manager.saveToPreferences()
+                manager.connection.stopVPNTunnel()
+            }
+            return
+        }
         manager.connection.stopVPNTunnel()
     }
+
+    /// WantasticDirectKit's OnDemandPolicy.keepOnDemandKey (the same string;
+    /// that module is not linked here).
+    public static let keepOnDemandKey = "WantasticOnDemand"
 }

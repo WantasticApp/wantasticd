@@ -249,3 +249,34 @@ tail -f ~/Library/Group\ Containers/group.app.wantastic.mac/wantastic-core.log
 ```
 
 Past entries: `log show --last 10m --predicate 'subsystem BEGINSWITH "app.wantastic.mac"'`.
+
+## The direct (Developer ID) flavour
+
+`WantasticDirect` is the same app with a system extension instead of the
+appex, Sparkle self-update and the move from the wantasticd daemon
+(`docs/macos-native-migration.md`). It has its own project,
+`project-direct.yml` → `WantasticDirect.xcodeproj` (gitignored), so that
+only it resolves Sparkle: `Wantastic.xcodeproj` (the App Store app and iOS)
+never fetches it. Sparkle is pinned to one version (`exactVersion`) and one
+revision (`Direct/Package.resolved`, tracked). Until the Developer ID
+certificates and profiles exist, build it unsigned:
+
+```sh
+make -C .. apple-core && xcodegen generate --spec project-direct.yml
+mkdir -p WantasticDirect.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+cp Direct/Package.resolved WantasticDirect.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+xcodebuild build -project WantasticDirect.xcodeproj -scheme WantasticDirect -configuration Debug \
+  -destination 'platform=macOS' -derivedDataPath /tmp/wantastic-dd \
+  -disableAutomaticPackageResolution -packageAuthorizationProvider netrc CODE_SIGNING_ALLOWED=NO
+```
+
+`-disableAutomaticPackageResolution` builds exactly the pinned revision or
+fails. `-packageAuthorizationProvider netrc` keeps SwiftPM from reading a
+github.com keychain item to download Sparkle's binary (on a Mac with such an
+item it otherwise waits on a keychain prompt). To move to another Sparkle
+release, change `exactVersion`, resolve once without
+`-disableAutomaticPackageResolution`, and commit the new
+`Direct/Package.resolved` after review. The Debug app is called
+`Wantastic Direct.app`, so it never replaces `/Applications/Wantastic.app`.
+Do not copy it to /Applications or activate its extension on a Mac that runs
+the daemon: the migration would remove the daemon.

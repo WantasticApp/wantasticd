@@ -74,6 +74,8 @@ func main() {
 	case "open-login":
 		// Internal: the Windows setup's finish page.
 		os.Exit(runOpenLogin(os.Stdout))
+	case "migrate":
+		os.Exit(runMigrate(os.Args[2:], os.Stdout))
 	case "update":
 		handleUpdate()
 	case "update-finish":
@@ -709,6 +711,23 @@ func runAgent(parentCtx context.Context, configPath string, verbose bool, autoUp
 		}
 	}
 
+	// macOS: the native app may own this device's WireGuard key now (one
+	// key, one live tunnel). The daemon then stays up without a tunnel, or,
+	// when a rolled-back handover clears, goes on with a normal start.
+	if hold := setupMigration(); hold != nil {
+		runner.MarkServiceReady()
+		go func() {
+			select {
+			case <-sigCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		if !holdTunnel(ctx, hold) {
+			return
+		}
+	}
+
 	// Ensure bootstrap DNS resolution is sane before connecting. The platform
 	// DNS package avoids direct resolver-file writes unless that is safe.
 	platformdns.EnsureBootstrap(ctx)
@@ -933,6 +952,9 @@ func printUsage() {
 		fmt.Fprintln(os.Stderr, "  uninstall  Remove the service, tray and app (--purge also removes the login)")
 	}
 	fmt.Fprintln(os.Stderr, "  update     Self-update to the latest version")
+	if runtime.GOOS == "darwin" {
+		fmt.Fprintln(os.Stderr, "  migrate    Move to the Wantastic app: migrate --status | --now [--beta] | --abort")
+	}
 	fmt.Fprintln(os.Stderr, "  version    Show version information")
 	fmt.Fprintln(os.Stderr, "\nEnvironment Variables:")
 	fmt.Fprintln(os.Stderr, "  WANTASTIC_TUN_NAME=X   Override auto TUN name selection")

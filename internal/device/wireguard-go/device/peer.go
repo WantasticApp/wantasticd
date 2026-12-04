@@ -309,3 +309,12 @@ func (peer *Peer) markEndpointSrcForClearing() {
 	}
 	peer.endpoint.clearSrcOnTx = true
 }
+
+// LastHandshake reports when the peer's last handshake completed, or the
+// zero time if it never has.
+func (peer *Peer) LastHandshake() time.Time {
+	if ns := peer.lastHandshakeNano.Load(); ns > 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
+}

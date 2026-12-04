@@ -234,6 +234,7 @@ func (d *Device) Start() error {
 			return fmt.Errorf("parse P2P coordinator key: %w", err)
 		}
 		wd.StartP2P(serverKey)
+		go d.watchHubLink(wd, serverKey)
 	}
 	d.startPortMapping(wd)
 	if userspace {

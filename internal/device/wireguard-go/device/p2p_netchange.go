@@ -53,7 +53,7 @@ func (c *P2PClient) NetworkChanged() bool {
 	if moved {
 		c.netMoves++
 		if c.epoch == epoch {
-			c.startEpochLocked(now, "network moved")
+			c.requestEpochLocked(now, "network moved")
 		}
 	}
 	c.mu.Unlock()
@@ -92,6 +92,8 @@ func (c *P2PClient) StartEpochSince(epoch uint64, reason string) bool {
 	if c.epoch != epoch {
 		return false
 	}
+	// Not spaced by p2pEpochMinGap: the host reports a wake, which is not
+	// a flapping signal, and the mappings it cost are gone now.
 	c.startEpochLocked(time.Now(), reason)
 	return true
 }

@@ -38,6 +38,39 @@ const (
 	p2pEpochAgeReason = "epoch age"
 )
 
+// Where the sweep runs: only embedded mode (the app extension, where it
+// keeps idle peers direct as the macOS app did) sets sweepLocal, and only
+// while the hub's last HubCaps carries p2pCapIdleSweep, so the hub can turn
+// it off (or on) without a release. A hub that never sent the bit keeps it
+// off: the sweep pulls every punchable peer of a tenant towards an
+// always-on direct mesh, which small routers and the coordinator pay for,
+// so it must be asked for. Daemons punch idle peers only to pre-warm the
+// selected exit node and recently direct peers (prewarm), to re-punch after
+// a move and to retry a failed peer that reconnected, and they trim direct
+// paths that stay idle (p2pDirectIdleTrim). Neither the sweep nor pre-warm
+// runs while the hub link is on the TCP/TLS fallback, where UDP is most
+// likely blocked and every punch would only add relay traffic.
+
+// sweepActive reports whether the idle sweep may queue peers now.
+func (c *P2PClient) sweepActive() bool {
+	return c.sweepLocal.Load() && c.hubSweep.Load()
+}
+
+// sweepIdleLocked queues peer id for the idle sweep where the sweep runs.
+// c.mu must be held.
+func (c *P2PClient) sweepIdleLocked(id uint32) {
+	if c.sweepActive() {
+		c.sweepAddLocked(id)
+	}
+}
+
+// onTCPFallback reports whether the hub link currently runs over the
+// TCP/TLS fallback.
+func (c *P2PClient) onTCPFallback() bool {
+	b := c.stunBind()
+	return b != nil && b.UsingTCPFallback()
+}
+
 // idleLeftLocked is what is left of this epoch's budget for punches no
 // traffic asked for. c.mu must be held.
 func (c *P2PClient) idleLeftLocked() int {
@@ -84,6 +117,9 @@ func (c *P2PClient) queueIdleAttempts(ids []uint32) {
 
 // sweepEpochLocked refills the queue at an epoch start. c.mu must be held.
 func (c *P2PClient) sweepEpochLocked(reason string) {
+	if !c.sweepActive() {
+		return
+	}
 	ids := make([]uint32, 0, len(c.peers))
 	for id, peer := range c.peers {
 		switch {
@@ -119,6 +155,9 @@ func (c *P2PClient) sweepReadyLocked(peer *DiscoveredPeer, now time.Time) (ready
 // sweepTick queues up to p2pSweepPerTick attempts from the sweep queue. It
 // runs from the maintenance tick once this device is registered.
 func (c *P2PClient) sweepTick(now time.Time) {
+	if c.onTCPFallback() {
+		return // the queue waits for the link to return to UDP
+	}
 	c.mu.Lock()
 	if c.myID == 0 || len(c.sweep) == 0 {
 		c.mu.Unlock()

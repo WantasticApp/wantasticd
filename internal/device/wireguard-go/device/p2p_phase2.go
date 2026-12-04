@@ -371,6 +371,13 @@ func (c *P2PClient) sendNatReport(r natReport) {
 	c.sendToServer(msg)
 }
 
+// peerListInterval is how often the maintenance loop polls the peer list:
+// the hub's HubCaps poll interval when it sent one, never more often than
+// p2pPeerListInterval.
+func (c *P2PClient) peerListInterval() time.Duration {
+	return max(p2pPeerListInterval, time.Duration(c.peerListEvery.Load()))
+}
+
 func (c *P2PClient) handleHubCaps(msg *P2PMessage) {
 	caps, ok := decodeHubCaps(msg.Payload)
 	if !ok {
@@ -380,6 +387,15 @@ func (c *P2PClient) handleHubCaps(msg *P2PMessage) {
 	first := c.phase2.caps == nil
 	c.phase2.caps = &caps
 	c.phase2.mu.Unlock()
+	if on := caps.Caps&p2pCapIdleSweep != 0; c.hubSweep.Swap(on) != on {
+		c.logf("[P2P] Coordinator turned the idle sweep %s", map[bool]string{true: "on", false: "off"}[on])
+		if !on {
+			c.mu.Lock()
+			c.sweep = nil
+			c.mu.Unlock()
+		}
+	}
+	c.peerListEvery.Store(int64(time.Duration(caps.PollIntervalS) * time.Second))
 	if first {
 		c.logf("[P2P] Coordinator supports NAT reports (%d observers)", len(caps.Observers))
 		c.phase2Tick()

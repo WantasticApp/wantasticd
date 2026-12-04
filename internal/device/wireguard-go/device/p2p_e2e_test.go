@@ -344,7 +344,8 @@ func TestP2PE2EQuietDirectPathFallsBackToTheRelay(t *testing.T) {
 			peer = &d.Peers[i]
 		}
 	}
-	if peer == nil || peer.Path != "relay" || peer.State != "discovered" || !peer.Sweep ||
+	// A daemon does not sweep: traffic or the next pre-warm punches again.
+	if peer == nil || peer.Path != "relay" || peer.State != "discovered" || peer.Sweep ||
 		peer.LastPunch != "direct path went quiet" || d.StaleDirect != 1 {
 		t.Fatalf("diagnostics after the teardown: %+v stale=%d", peer, d.StaleDirect)
 	}

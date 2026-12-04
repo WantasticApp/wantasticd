@@ -79,6 +79,21 @@ const (
 	p2pPairRetryHold = 30 * time.Minute
 	// p2pEpochMaxAge starts a new network epoch even without a change.
 	p2pEpochMaxAge = 30 * time.Minute
+	// p2pEpochMinGap spaces epoch starts: one asked for sooner (a TCP
+	// reconnect, multi-WAN or a CGNAT mapping that keeps moving the
+	// observed address) waits until this long after the last one, so a
+	// flapping address cannot refill the idle-punch budget, void the pair
+	// holds and send a NatReport on every change.
+	p2pEpochMinGap = 2 * time.Minute
+	// p2pDirectIdleTrim: a direct path that carried no data (keepalives
+	// and handshakes do not count) for this long goes quiet: this side
+	// stops its keepalives, and once neither side sends (no handshake for
+	// p2pDirectStaleAfter) the path is torn down and the peer is back on
+	// the relay until traffic asks for it again. Without it every peer
+	// ever punched stayed a live WireGuard peer with keepalives and a
+	// rekey every 2 minutes. Not for the selected exit node, nor while the
+	// idle sweep runs (it keeps idle peers direct on purpose).
+	p2pDirectIdleTrim = 10 * time.Minute
 	// p2pSleepGap between maintenance ticks (wall clock) means the device
 	// slept; its NAT mappings and maybe its network changed.
 	p2pSleepGap = 60 * time.Second
@@ -205,6 +220,21 @@ type P2PClient struct {
 	// idleSpent is how much of this epoch's budget for punches no traffic
 	// asked for is spent (p2p_sweep.go). Guarded by mu.
 	idleSpent int
+	// epochDeferred is the reason of an epoch start that came within
+	// p2pEpochMinGap of the last one; the maintenance tick starts it once
+	// the gap passed. idleTrimmed counts direct paths closed for being
+	// idle. Guarded by mu.
+	epochDeferred string
+	idleTrimmed   uint64
+
+	// sweepLocal is set where the idle sweep may run (embedded mode, the
+	// app extension; SetP2PIdleSweep), hubSweep while the hub's last
+	// HubCaps allows it (p2pCapIdleSweep). The sweep runs only with both.
+	sweepLocal atomic.Bool
+	hubSweep   atomic.Bool
+	// peerListEvery is the hub's poll interval from HubCaps, in
+	// nanoseconds (0: none; p2pPeerListInterval).
+	peerListEvery atomic.Int64
 }
 
 type DiscoveredPeer struct {
@@ -239,6 +269,9 @@ type DiscoveredPeer struct {
 	// path, for p2pDirectKeepalive.
 	lastTxBytes uint64
 	lastTxAt    time.Time
+	// quietAt is when this side stopped its keepalives on an idle direct
+	// path (p2pDirectIdleTrim); zero while the path is in use.
+	quietAt time.Time
 
 	// lastPunchResult and lastPunchAt are the last attempt's result for
 	// the diagnostics ("direct", "timeout", "unavailable", ...).
@@ -388,6 +421,7 @@ func NewP2PClient(device *Device, serverKeys ...NoisePublicKey) *P2PClient {
 	if len(serverKeys) > 0 {
 		client.serverPeerKey = serverKeys[0]
 	}
+	client.sweepLocal.Store(device.p2pIdleSweep.Load())
 	client.destinations.Store(&p2pDestinationIndex{byIP: make(map[netip.Addr]p2pDestination)})
 	return client
 }
@@ -834,7 +868,7 @@ func (c *P2PClient) register() {
 		// a new epoch would void every pair's 30-minute hold and spend a
 		// new punch budget on the same NATs. The Register below still
 		// tells the coordinator the new addresses.
-		c.startEpochLocked(time.Now(), "announced candidates changed")
+		c.requestEpochLocked(time.Now(), "announced candidates changed")
 	}
 	c.localAddr = localAddr
 	c.registered = append([]net.UDPAddr(nil), candidates...)
@@ -1005,7 +1039,7 @@ func (c *P2PClient) handleRegisterAck(msg *P2PMessage) {
 	observedAddr := c.observedAddr
 	if isUsablePunchAddr(observedAddr) && !equalUDPAddr(observedAddr, c.epochObs) {
 		c.epochObs = observedAddr
-		c.startEpochLocked(now, "coordinator observed a new address")
+		c.requestEpochLocked(now, "coordinator observed a new address")
 	}
 	// Under mu, so an attempt that sees this as unanswered is still in
 	// pending when it is taken.
@@ -1055,6 +1089,7 @@ func (c *P2PClient) startEpochLocked(now time.Time, reason string) {
 	c.epoch++
 	c.epochAt = now
 	c.epochReason = reason
+	c.epochDeferred = ""
 	c.prewarmDue = true
 	c.idleSpent = 0
 	for _, peer := range c.peers {
@@ -1070,12 +1105,49 @@ func (c *P2PClient) startEpochLocked(now time.Time, reason string) {
 	c.logf("[P2P] Network epoch %d: %s (%d idle peer(s) queued)", c.epoch, reason, len(c.sweep))
 }
 
+// requestEpochLocked starts an epoch for reason, or, within p2pEpochMinGap
+// of the last start, leaves it to the maintenance tick once the gap passed
+// (the latest reason wins). c.mu must be held.
+func (c *P2PClient) requestEpochLocked(now time.Time, reason string) {
+	if !c.epochAt.IsZero() && now.Sub(c.epochAt) < p2pEpochMinGap && !now.Before(c.epochAt) {
+		if c.epochDeferred == "" {
+			c.logf("[P2P] New network epoch (%s) waits until %s after the last one", reason, p2pEpochMinGap)
+		}
+		c.epochDeferred = reason
+		return
+	}
+	c.startEpochLocked(now, reason)
+}
+
 // SetPrewarmPeers names peers (the selected exit node) to punch at the start
-// of every network epoch, before traffic asks for them.
+// of every network epoch, before traffic asks for them. They are also exempt
+// from the 30-minute pair hold (retryAtLocked) and the idle trim.
 func (c *P2PClient) SetPrewarmPeers(keys []NoisePublicKey) {
 	c.mu.Lock()
 	c.prewarmKeys = append([]NoisePublicKey(nil), keys...)
+	for _, key := range keys {
+		if id, ok := c.peerKeyIndex[key]; ok {
+			if peer := c.peers[id]; peer != nil && peer.State == P2PStateFailed {
+				// A hold set before the exit was selected ends sooner.
+				c.setRetryGateLocked(peer)
+			}
+		}
+	}
 	c.mu.Unlock()
+}
+
+// isPrewarmKeyLocked reports whether key is a pre-warmed peer (the selected
+// exit node). c.mu must be held.
+func (c *P2PClient) isPrewarmKeyLocked(key NoisePublicKey) bool {
+	if key.IsZero() {
+		return false
+	}
+	for _, k := range c.prewarmKeys {
+		if k.Equals(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // noteDirectPeerLocked records that peer key had a direct path at now.
@@ -1104,6 +1176,9 @@ func (c *P2PClient) noteDirectPeerLocked(key NoisePublicKey, now time.Time) {
 // peer list arrived (it may come in several chunks). Each goes through
 // tryP2PByID, so gates, pins and running attempts apply.
 func (c *P2PClient) prewarm(now time.Time) {
+	if c.onTCPFallback() {
+		return // UDP is likely blocked; pre-warm once the link is back on UDP
+	}
 	c.mu.Lock()
 	if !c.prewarmDue || c.myID == 0 || len(c.peers) == 0 {
 		c.mu.Unlock()
@@ -1190,9 +1265,10 @@ func (c *P2PClient) handlePeerList(msg *P2PMessage) {
 				LastUsed: now,
 			}
 			c.peers[peerID] = peer
-			// A new peer is punched by the idle sweep, traffic or not.
+			// A new peer is punched by the idle sweep (where it runs),
+			// traffic or not.
 			if msg.Payload[offset+73] == 1 {
-				c.sweepAddLocked(peerID)
+				c.sweepIdleLocked(peerID)
 			}
 		}
 		// A failed peer that reconnected (the coordinator sees it at a new
@@ -1205,7 +1281,7 @@ func (c *P2PClient) handlePeerList(msg *P2PMessage) {
 				gate.Store(0)
 			}
 			retry = append(retry, peerID)
-			c.sweepAddLocked(peerID)
+			c.sweepIdleLocked(peerID)
 		}
 
 		peer.PublicKey = publicKey
@@ -1385,8 +1461,15 @@ func (c *P2PClient) retryAtLocked(peer *DiscoveredPeer) time.Time {
 	}
 	if result, ok := c.pairMemory[peer.PublicKey]; ok && !peer.PublicKey.IsZero() &&
 		result.epoch == c.epoch && result.peerObserved == peer.ObservedAddr.String() {
-		if hold := result.failedAt.Add(p2pPairRetryHold); hold.After(at) {
-			at = hold
+		hold := p2pPairRetryHold
+		if c.isPrewarmKeyLocked(peer.PublicKey) {
+			// The selected exit node: its traffic leaves through the
+			// underlay instead while it is held, so retry it like before
+			// the pair hold.
+			hold = p2pRetryMaxDelay
+		}
+		if until := result.failedAt.Add(hold); until.After(at) {
+			at = until
 		}
 	}
 	return at
@@ -2506,6 +2589,7 @@ func (c *P2PClient) validateAndPromote(job p2pPromotionJob) {
 				peer.Endpoint = job.endpoint
 				peer.RelayPeer = job.relayPeer
 				peer.EstablishedAt = now
+				peer.quietAt = time.Time{}
 				peer.LastUsed = now
 				peer.PunchAttempts = 0
 				peer.declines = 0
@@ -2818,6 +2902,7 @@ func (c *P2PClient) maintenanceTick(lastTick, tick time.Time) {
 func (c *P2PClient) maintainPeers(now time.Time) {
 	var removeDirect []p2pDirectTeardown
 	var keepalive []*Peer
+	var quiet, resume []NoisePublicKey
 	c.mu.Lock()
 	indexesChanged := c.forgetUnlistedPeersLocked(now)
 	for id, peer := range c.peers {
@@ -2846,11 +2931,40 @@ func (c *P2PClient) maintainPeers(now time.Time) {
 			if wgPeer != nil {
 				lastHandshake = wgPeer.lastHandshakeNano.Load()
 			}
-			if wgPeer != nil && directKeepaliveDue(peer, wgPeer.txBytes.Load(), now) {
-				keepalive = append(keepalive, wgPeer)
+			stale := lastHandshake == 0 || now.Sub(time.Unix(0, lastHandshake)) > p2pDirectStaleAfter
+			switch c.idleTrimLocked(peer, wgPeer, !stale, now) {
+			case p2pIdleQuiet:
+				quiet = append(quiet, peer.PublicKey)
+			case p2pIdleResume:
+				resume = append(resume, peer.PublicKey)
 			}
-			c.noteDirectPeerLocked(peer.PublicKey, now)
-			if lastHandshake == 0 || now.Sub(time.Unix(0, lastHandshake)) > p2pDirectStaleAfter {
+			if peer.quietAt.IsZero() {
+				if wgPeer != nil && directKeepaliveDue(peer, wgPeer.txBytes.Load(), now) {
+					keepalive = append(keepalive, wgPeer)
+				}
+				c.noteDirectPeerLocked(peer.PublicKey, now)
+			}
+			if stale && !peer.quietAt.IsZero() {
+				// Idle and quiet on both sides (neither sent, so no
+				// handshake since): close it; traffic punches again.
+				c.logf("[P2P] Idle direct path to peer %d closed after %s without data; back to the relay",
+					id, now.Sub(peer.quietAt.Add(-p2pDirectIdleTrim)).Round(time.Second))
+				peer.State = P2PStateDiscovered
+				peer.Endpoint = nil
+				peer.EstablishedAt = time.Time{}
+				peer.quietAt = time.Time{}
+				peer.LastUsed = now
+				c.idleTrimmed++
+				delete(c.recentPeers, peer.PublicKey)
+				c.notePunchResultLocked(id, "idle direct path closed", now)
+				c.setRetryGateLocked(peer)
+				removeDirect = append(removeDirect, p2pDirectTeardown{
+					publicKey:  peer.PublicKey,
+					assignedIP: append(net.IP(nil), peer.AssignedIP...),
+					relayPeer:  peer.RelayPeer,
+				})
+				indexesChanged = true
+			} else if stale {
 				age := "never"
 				if lastHandshake != 0 {
 					age = now.Sub(time.Unix(0, lastHandshake)).Round(time.Second).String()
@@ -2864,7 +2978,7 @@ func (c *P2PClient) maintainPeers(now time.Time) {
 				c.staleDirect++
 				c.notePunchResultLocked(id, "direct path went quiet", now)
 				c.setRetryGateLocked(peer)
-				c.sweepAddLocked(id)
+				c.sweepIdleLocked(id)
 				removeDirect = append(removeDirect, p2pDirectTeardown{
 					publicKey:  peer.PublicKey,
 					assignedIP: append(net.IP(nil), peer.AssignedIP...),
@@ -2885,6 +2999,59 @@ func (c *P2PClient) maintainPeers(now time.Time) {
 	for _, wgPeer := range keepalive {
 		wgPeer.SendKeepalive()
 	}
+	for _, key := range quiet {
+		if err := c.device.IpcSet(fmt.Sprintf("public_key=%x\nupdate_only=true\npersistent_keepalive_interval=0\n", key[:])); err != nil {
+			c.logErrf("[P2P] Stop keepalives on an idle direct path: %v", err)
+		}
+	}
+	for _, key := range resume {
+		if err := c.startDirectKeepalive(key); err != nil {
+			c.logErrf("[P2P] Resume keepalives on a direct path: %v", err)
+		}
+	}
+}
+
+type p2pIdleAction int
+
+const (
+	p2pIdleNone p2pIdleAction = iota
+	p2pIdleQuiet
+	p2pIdleResume
+)
+
+// idleTrimLocked moves an established direct path into and out of the
+// quiet state (p2pDirectIdleTrim): quiet once it carried no data for that
+// long, back in use as soon as data flows again or it is exempt (the
+// selected exit node, or the idle sweep runs). trim is false for a path
+// that is already stale (after a sleep): that one is dead, not idle, and
+// the stale teardown handles it as before (it stays a recent peer). Data counts both ways, so
+// both sides of an idle path go quiet within a tick of each other, and a
+// side that still sends brings the other back. c.mu must be held.
+func (c *P2PClient) idleTrimLocked(peer *DiscoveredPeer, wgPeer *Peer, trim bool, now time.Time) p2pIdleAction {
+	if wgPeer == nil {
+		return p2pIdleNone
+	}
+	lastData := peer.EstablishedAt
+	if d := wgPeer.lastDataNano.Load(); d != 0 {
+		if at := time.Unix(0, d); at.After(lastData) {
+			lastData = at
+		}
+	}
+	exempt := c.sweepActive() || c.isPrewarmKeyLocked(peer.PublicKey)
+	if !peer.quietAt.IsZero() {
+		if exempt || lastData.After(peer.quietAt) {
+			peer.quietAt = time.Time{}
+			peer.lastTxAt = time.Time{}
+			return p2pIdleResume
+		}
+		return p2pIdleNone
+	}
+	if !trim || exempt || lastData.IsZero() || now.Sub(lastData) < p2pDirectIdleTrim {
+		return p2pIdleNone
+	}
+	peer.quietAt = now
+	c.logf("[P2P] Direct path to peer %d idle for %s; keepalives off", peer.ID, now.Sub(lastData).Round(time.Second))
+	return p2pIdleQuiet
 }
 
 // maintainEpoch starts a new network epoch when the device slept between
@@ -2896,8 +3063,10 @@ func (c *P2PClient) maintainEpoch(lastTick, now time.Time) {
 	defer c.mu.Unlock()
 	switch {
 	case slept:
-		c.startEpochLocked(now, "woke from sleep")
+		c.requestEpochLocked(now, "woke from sleep")
 		c.reregister.Store(true)
+	case c.epochDeferred != "" && now.Sub(c.epochAt) >= p2pEpochMinGap:
+		c.startEpochLocked(now, c.epochDeferred)
 	case !c.epochAt.IsZero() && now.Sub(c.epochAt) >= p2pEpochMaxAge:
 		c.startEpochLocked(now, "epoch age")
 	}
@@ -2906,7 +3075,7 @@ func (c *P2PClient) maintainEpoch(lastTick, now time.Time) {
 // peerListDue reports whether the maintenance loop should poll the peer
 // list: every p2pPeerListInterval (RegisterAcks poll too).
 func (c *P2PClient) peerListDue(now time.Time) bool {
-	return sinceWall(now, c.lastPeerList.Load()) >= p2pPeerListInterval
+	return sinceWall(now, c.lastPeerList.Load()) >= c.peerListInterval()
 }
 
 // directKeepaliveDue reports whether this side has sent nothing on peer's

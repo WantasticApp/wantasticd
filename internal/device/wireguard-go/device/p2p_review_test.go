@@ -191,6 +191,9 @@ func TestReviewIPv6RotationStillStartsEpoch(t *testing.T) {
 	if !client.CandidatesMoved() {
 		t.Fatal("a new /64 was not reported as a move")
 	}
+	client.mu.Lock()
+	client.epochAt = client.epochAt.Add(-p2pEpochMinGap) // the move comes later
+	client.mu.Unlock()
 	if !client.NetworkChanged() {
 		t.Fatal("a new /64 was not a move")
 	}

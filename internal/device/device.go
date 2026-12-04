@@ -220,6 +220,8 @@ func (d *Device) Start() error {
 	// immediately so registration is staged behind the initial handshake. Pass
 	// the exact coordinator key so dynamic peers can never be mistaken for the
 	// server.
+	// The idle sweep only in the app extension; daemons pre-warm only.
+	wd.SetP2PIdleSweep(Embedded())
 	if d.config.Server.PublicKey == "" {
 		wd.StartP2P()
 	} else {

@@ -13,6 +13,13 @@ import (
 
 // peerListOf is a peer-list payload with one P2P-capable peer per key, at
 // 10.6.0.<id> behind 203.0.113.<id>.
+// allowSweep turns the idle sweep on as embedded mode and a hub that allows
+// it (p2pCapIdleSweep) do.
+func allowSweep(c *P2PClient) {
+	c.sweepLocal.Store(true)
+	c.hubSweep.Store(true)
+}
+
 func peerListOf(ids ...uint32) []byte {
 	payload := make([]byte, 4+78*len(ids))
 	binary.BigEndian.PutUint32(payload[:4], uint32(len(ids)))
@@ -46,6 +53,7 @@ func drainAttempts(c *P2PClient) map[uint32]bool {
 // single packet towards them.
 func TestIdlePeersArePunchedWithoutTraffic(t *testing.T) {
 	client := newPhase1Client(t)
+	allowSweep(client)
 	client.handleRegisterAck(registerAck(7, testUDP("41.251.93.146:40000")))
 	client.handlePeerList(&P2PMessage{Payload: peerListOf(11, 12, 13)})
 	drainAttempts(client) // the RegisterAck's pre-warm (nothing recent)
@@ -143,6 +151,7 @@ func TestWakeFromSleepRepunchesStaleDirectPeers(t *testing.T) {
 // asks.
 func TestStaleDirectPathIsSweptAfterBackoff(t *testing.T) {
 	client := newPhase1Client(t)
+	allowSweep(client)
 	client.handleRegisterAck(registerAck(7, testUDP("41.251.93.146:40000")))
 	client.handlePeerList(&P2PMessage{Payload: peerListOf(21)})
 	drainAttempts(client)
@@ -211,6 +220,7 @@ func TestRepunchInsideCoordinatorWindowIsRetried(t *testing.T) {
 // age queues no failed pair again.
 func TestSweepBudget(t *testing.T) {
 	client := newPhase1Client(t)
+	allowSweep(client)
 	client.handleRegisterAck(registerAck(7, testUDP("41.251.93.146:40000")))
 	client.handlePeerList(&P2PMessage{Payload: peerListOf(41, 42, 43)})
 	drainAttempts(client)
@@ -255,6 +265,7 @@ func TestSweepBudget(t *testing.T) {
 
 	// At most p2pSweepMaxPerEpoch peers per epoch.
 	big := newPhase1Client(t)
+	allowSweep(big)
 	big.handleRegisterAck(registerAck(7, testUDP("41.251.93.146:40000")))
 	ids := make([]uint32, 0, 100)
 	for i := range 100 {

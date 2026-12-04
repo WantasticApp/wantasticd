@@ -35,6 +35,11 @@ const (
 	// p2pCapFilterProbe (HubCaps only): the hub's observer sends Rung 3e
 	// filter probes on request.
 	p2pCapFilterProbe = 1 << 8
+	// p2pCapIdleSweep (HubCaps only): the hub allows the idle sweep, the
+	// punching of listed peers no traffic asked for. Clients that may sweep
+	// (embedded, app extension) only do while the hub's last HubCaps sets
+	// it; a hub that never sent the bit, or an old hub, keeps it off.
+	p2pCapIdleSweep = 1 << 9
 )
 
 // NAT classes, ranked easiest first (design §2.0). Out-of-range bytes read

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +48,9 @@ func TestStateDirIdentityIsStoredAndStable(t *testing.T) {
 	if id := strings.TrimSpace(string(b)); len(id) != 32 || first != hmacHex(SharedSecret, id) {
 		t.Fatalf("stored ID %q does not give %s", id, first)
 	}
-	if fi, _ := os.Stat(filepath.Join(dir, fallbackIDFile)); fi.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits (files report 0666); the state
+	// directory's ACL protects the ID there.
+	if fi, _ := os.Stat(filepath.Join(dir, fallbackIDFile)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("ID file mode = %v, want 0600", fi.Mode().Perm())
 	}
 	protected, err := ProtectedDeviceID("wantastic")

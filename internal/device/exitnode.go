@@ -1186,6 +1186,7 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 		criticalAddrs = append(criticalAddrs, a)
 	}
 	tunnelV6 := e.grantedIPv6
+	v4Only := addrs // the bypass set without IPv6 tunnelling
 	var gw6 exitnode.Gateway
 	// Keep underlay exceptions ahead of the IPv6 internet route. Cache
 	// the gateway for this activation, like the installed routes themselves.
@@ -1207,13 +1208,31 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 			if local.Addr().Is4() {
 				alias := netip.PrefixFrom(exitnode.PeerIPv6(local.Addr()), 128)
 				if err := ctl.AddrAdd(tun, alias); err != nil {
-					return fmt.Errorf("assign exit IPv6 address: %w", err)
+					// IPv6 off on this host (unbound adapter, disable_ipv6):
+					// use the exit for IPv4 only, as before IPv6 exits.
+					log.Printf("[EXIT] Warning: assign exit IPv6 address %s: %v; using the exit for IPv4 only", alias, err)
+					break
 				}
 				e.st.ClientIPv6 = alias
 				break
 			}
 		}
 		tunnelV6 = e.st.ClientIPv6.IsValid()
+		if !tunnelV6 {
+			e.grantedIPv6 = false // not again for this grant
+		}
+	}
+	if tunnelV6 && !contains(peers[exitHex].allowedIPs, exitnode.ExitIPv6Internet) {
+		// Before the routes are planned, so a failure plans IPv4 only.
+		if err := e.d.device.IpcSet(addAllowedIPCmd(exitHex, exitnode.ExitIPv6Internet)); err != nil {
+			log.Printf("[EXIT] Warning: route IPv6 to the exit peer: %v; using the exit for IPv4 only", err)
+			tunnelV6, e.grantedIPv6 = false, false
+		} else {
+			e.allowedSet = true
+		}
+	}
+	if !tunnelV6 {
+		addrs = v4Only
 	}
 
 	blockV6 := exitnode.CanBlockIPv6(criticalAddrs, onLink)
@@ -1239,12 +1258,6 @@ func (e *exitEngine) activateLocked(dp *wgdevice.DiscoveredPeer, peers map[strin
 	if !contains(peers[exitHex].allowedIPs, "0.0.0.0/0") {
 		if err := e.d.device.IpcSet(addAllowedIPCmd(exitHex, "0.0.0.0/0")); err != nil {
 			return fmt.Errorf("route 0.0.0.0/0 to the exit peer: %v", err)
-		}
-		e.allowedSet = true
-	}
-	if tunnelV6 && !contains(peers[exitHex].allowedIPs, exitnode.ExitIPv6Internet) {
-		if err := e.d.device.IpcSet(addAllowedIPCmd(exitHex, exitnode.ExitIPv6Internet)); err != nil {
-			return fmt.Errorf("route IPv6 to the exit peer: %w", err)
 		}
 		e.allowedSet = true
 	}

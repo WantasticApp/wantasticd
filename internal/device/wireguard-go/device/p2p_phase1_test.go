@@ -249,7 +249,12 @@ func TestEpochStartsAndPrewarms(t *testing.T) {
 	}
 
 	client.handleRegisterAck(registerAck(7, testUDP("203.0.113.5:40011")))
-	if client.epoch != 2 {
+	if client.epoch != 1 || client.epochDeferred == "" {
+		t.Fatalf("a rebind within %s: epoch %d, deferred %q", p2pEpochMinGap, client.epoch, client.epochDeferred)
+	}
+	gapEnd := client.epochAt.Add(p2pEpochMinGap)
+	client.maintainEpoch(gapEnd.Add(-p2pMaintenanceInterval), gapEnd)
+	if client.epoch != 2 || client.epochDeferred != "" {
 		t.Fatal("NAT rebind did not start an epoch")
 	}
 	now := time.Now()

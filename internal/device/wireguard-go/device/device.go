@@ -108,6 +108,9 @@ type Device struct {
 	// ownAddrs are the tunnel's own overlay addresses (SetOwnAddresses),
 	// which are never P2P candidates.
 	ownAddrs atomic.Pointer[[]netip.Addr]
+	// p2pIdleSweep lets the P2P client run the idle sweep
+	// (SetP2PIdleSweep).
+	p2pIdleSweep atomic.Bool
 
 	// aclReceiverDeny is the phase-3 receiver-side ACL backstop: the hub-computed
 	// set of source overlay /32s this client must drop inbound from, even over a
@@ -446,6 +449,18 @@ func (device *Device) StartP2P(serverKeys ...NoisePublicKey) {
 	device.p2pClient.Store(client)
 	client.Start()
 	device.log.Verbosef("[P2P] Client subsystem started")
+}
+
+// SetP2PIdleSweep allows the P2P client's idle sweep (p2p_sweep.go): only
+// embedded mode (the app extension) sets it; daemons punch idle peers only
+// to pre-warm the exit node and recently direct peers. The hub must allow
+// it too (HubCaps). Call it before StartP2P; a running client follows as
+// well.
+func (device *Device) SetP2PIdleSweep(on bool) {
+	device.p2pIdleSweep.Store(on)
+	if c := device.p2pClient.Load(); c != nil {
+		c.sweepLocal.Store(on)
+	}
 }
 
 // SetOwnAddresses records the tunnel's own overlay addresses (the

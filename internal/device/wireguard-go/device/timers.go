@@ -146,6 +146,7 @@ func persistentKeepaliveDelay(seconds uint32, firstSent bool) time.Duration {
 
 /* Should be called after an authenticated data packet is sent. */
 func (peer *Peer) timersDataSent() {
+	peer.lastDataNano.Store(time.Now().UnixNano())
 	if peer.timersActive() && !peer.timers.newHandshake.IsPending() {
 		peer.timers.newHandshake.Mod(KeepaliveTimeout + RekeyTimeout + time.Millisecond*time.Duration(fastrandn(RekeyTimeoutJitterMaxMs)))
 	}
@@ -153,6 +154,7 @@ func (peer *Peer) timersDataSent() {
 
 /* Should be called after an authenticated data packet is received. */
 func (peer *Peer) timersDataReceived() {
+	peer.lastDataNano.Store(time.Now().UnixNano())
 	if peer.timersActive() {
 		if !peer.timers.sendKeepalive.IsPending() {
 			peer.timers.sendKeepalive.Mod(KeepaliveTimeout)

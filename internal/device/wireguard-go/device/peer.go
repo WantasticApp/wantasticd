@@ -25,6 +25,7 @@ type Peer struct {
 	rxBytes           atomic.Uint64  // bytes received from peer
 	lastHandshakeNano atomic.Int64   // nano seconds since epoch
 	handshakeCount    atomic.Uint64  // number of completed handshakes
+	lastDataNano      atomic.Int64   // last data (not keepalive) sent or received, unix nanos
 
 	endpoint struct {
 		sync.Mutex

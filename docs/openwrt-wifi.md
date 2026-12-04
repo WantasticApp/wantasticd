@@ -44,7 +44,7 @@ extra shared library. The agent needs sufficient privileges to query the
 wireless interface (the procd service normally runs as root).
 
 `libiwinfo` remains useful for vendor Wi-Fi drivers which are not fully backed
-by mac80211/nl80211. Build `./cmd/fiberagent` with `go build -tags iwinfo` on a target/toolchain that
+by mac80211/nl80211. Build with `make build-iwinfo` on a target/toolchain that
 provides `libiwinfo`. The optional `rpcd-mod-iwinfo` package exposes similar
 information through the `iwinfo` ubus object, but it is not required by the
 stock hostapd plus nl80211 path.

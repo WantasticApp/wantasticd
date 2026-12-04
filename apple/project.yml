@@ -284,6 +284,10 @@ targets:
           # xcodegen's iOS preset would set "iPhone Developer" for both.
           CODE_SIGN_IDENTITY: Apple Development
           PROVISIONING_PROFILE_SPECIFIER: 54f7c779-0398-481f-99cf-6b1a70403b1b
+          # Simulator builds sign locally ("-") with the same entitlements, so
+          # the App Group container exists there too; no profile is used.
+          "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+          "PROVISIONING_PROFILE_SPECIFIER[sdk=iphonesimulator*]": ""
         Release:
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: 7907a9dc-68c8-4e7d-82da-32f913ff8a4e
@@ -345,6 +349,10 @@ targets:
         Debug:
           CODE_SIGN_IDENTITY: Apple Development
           PROVISIONING_PROFILE_SPECIFIER: 1c279ec6-6f87-4a5a-b2b5-1fa53e6e1706
+          # Simulator builds sign locally ("-") with the same entitlements, so
+          # the App Group container exists there too; no profile is used.
+          "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+          "PROVISIONING_PROFILE_SPECIFIER[sdk=iphonesimulator*]": ""
         Release:
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: 0003da72-c647-4d5e-943a-e38da8d7a8ec

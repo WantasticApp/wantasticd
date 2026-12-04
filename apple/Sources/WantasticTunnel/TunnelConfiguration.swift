@@ -1,9 +1,10 @@
 import Foundation
+import WantasticKit
 
 /// Where the extension finds the account config and its state directory.
 public enum TunnelConfiguration {
     /// Placeholder until the team ID exists (CONTRACT.md).
-    public static let appGroup = "group.app.wantastic.mac"
+    public static let appGroup = AppIdentity.appGroup
     /// The `startTunnel` option carrying the config JSON (String or Data).
     public static let configOption = "config"
 
@@ -17,11 +18,36 @@ public enum TunnelConfiguration {
     }
 
     /// The App Group container, the core's state directory.
+    ///
+    /// On iOS the container is excluded from iCloud and computer backups: it
+    /// holds the device key (`device-claim-key.json`), the WireGuard key
+    /// (`config.conf`) and the core's logs, and a restore onto a second
+    /// iPhone would clone the device identity. The flag sits on the directory
+    /// because the core rewrites its files atomically, which drops per-file
+    /// flags. File protection stays the default (until first unlock), so
+    /// on-demand and boot starts still read the config.
     public static func stateDirectory(appGroup: String = appGroup) throws -> URL {
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
             throw Failure.noAppGroup(appGroup)
         }
+        #if os(iOS)
+        excludeFromBackup(url)
+        #endif
         return url
+    }
+
+    /// Marks a directory (and so everything in it) as not backed up. Best
+    /// effort: a failure leaves the directory usable, and the next call tries
+    /// again.
+    @discardableResult
+    public static func excludeFromBackup(_ url: URL) -> Bool {
+        if (try? url.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup == true {
+            return true
+        }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var target = url
+        return (try? target.setResourceValues(values)) != nil
     }
 
     /// The config the app passed in the start options, else "". With "" the

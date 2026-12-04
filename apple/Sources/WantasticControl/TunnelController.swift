@@ -414,6 +414,11 @@ public final class TunnelController {
         return String(decoding: reply, as: UTF8.self)
     }
 
+    /// The extension's memory (host.memory, answered by the extension).
+    public func hostMemory() async throws -> HostMemory {
+        try await send(.hostMemory, as: HostMemory.self, timeout: Self.statusTimeout)
+    }
+
     @discardableResult
     public func listAccounts() async throws -> AccountsResponse {
         try await accountsCall(.accounts, timeout: Self.statusTimeout)

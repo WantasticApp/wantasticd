@@ -360,7 +360,7 @@ struct Harness {
         await model.apply(.needsPasskey, response: LoginResponse())
         #expect(model.step == .passkey)
         model.openPasskeyInBrowser()
-        #expect(h.host.opened.last?.absoluteString == "https://console.wantastic.app/login")
+        #expect(h.host.opened.last?.absoluteString == "https://console.wantastic.app/login?client=app-mac")
     }
 
     @Test func resendUsesSend2FACodeWhenTheAccountIsKnown() async {
@@ -478,7 +478,7 @@ struct Harness {
         #expect(await d.delete() == false)
         #expect(d.offerBrowser)
         d.openInBrowser()
-        #expect(h.host.opened.last?.absoluteString == "https://console.wantastic.app/accounts/profile")
+        #expect(h.host.opened.last?.absoluteString == "https://console.wantastic.app/accounts/profile?client=app-mac")
     }
 
     @Test func successClearsEverythingAndSignsThisMacOutWhenItWasInTheAccount() async {

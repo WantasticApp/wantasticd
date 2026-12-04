@@ -1,10 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Wantastic for macOS: shared code, the packet tunnel provider and the
-// menu-bar tray. Builds and tests with the Command Line Tools
-// (`make -C apple test`); the signed .app/.appex bundles come from the Xcode
-// project. See CONTRACT.md.
+// Wantastic for macOS and iOS: shared code, the packet tunnel provider, the
+// menu-bar tray (macOS) and the iOS app's view state. Builds and tests with
+// the Command Line Tools (`make -C apple test`); the signed .app/.appex
+// bundles come from the Xcode project. See CONTRACT.md and ios/APP_PLAN.md.
 let package = Package(
     name: "Wantastic",
     platforms: [.macOS(.v14), .iOS(.v17)],
@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "WantasticTray", targets: ["WantasticTray"]),
         .library(name: "WantasticConsoleAPI", targets: ["WantasticConsoleAPI"]),
         .library(name: "WantasticConsole", targets: ["WantasticConsole"]),
+        .library(name: "WantasticAppModel", targets: ["WantasticAppModel"]),
     ],
     targets: [
         .target(name: "WantasticKit"),
@@ -29,12 +30,18 @@ let package = Package(
         // session and cache, then the SwiftUI screens and their stores.
         .target(name: "WantasticConsoleAPI", dependencies: ["WantasticKit"]),
         .target(name: "WantasticConsole", dependencies: ["WantasticConsoleAPI", "WantasticKit"]),
+        // The iPhone/iPad app's pure view state and iOS strings
+        // (ios/APP_PLAN.md section 7.3). Foundation only, so `swift test`
+        // on the Mac runs its tests.
+        .target(name: "WantasticAppModel",
+                dependencies: ["WantasticControl", "WantasticTray", "WantasticKit", "WantasticConsoleAPI"]),
         .testTarget(name: "WantasticKitTests", dependencies: ["WantasticKit"]),
         .testTarget(name: "WantasticTunnelTests", dependencies: ["WantasticTunnel"]),
         .testTarget(name: "WantasticControlTests", dependencies: ["WantasticControl"]),
         .testTarget(name: "WantasticTrayTests", dependencies: ["WantasticTray"]),
         .testTarget(name: "WantasticConsoleAPITests", dependencies: ["WantasticConsoleAPI"]),
         .testTarget(name: "WantasticConsoleTests", dependencies: ["WantasticConsole", "WantasticConsoleAPI"]),
+        .testTarget(name: "WantasticAppModelTests", dependencies: ["WantasticAppModel"]),
     ]
 )
 

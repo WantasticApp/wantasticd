@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WantasticConsole
+import WantasticKit
 import WantasticTray
 
 /// The native console window ("Open Wantastic…" in the tray). One window; a
@@ -132,8 +133,8 @@ final class ConsoleWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func showFromMenu() { show() }
-    @objc private func openPrivacy() { NSWorkspace.shared.open(DataDeclaration.privacyPolicyURL) }
+    @objc private func openPrivacy() { NSWorkspace.shared.open(ConsoleLink.marked(DataDeclaration.privacyPolicyURL)) }
     @objc private func openWebConsole() {
-        if let session { NSWorkspace.shared.open(session.services.endpoints.base) }
+        if let session { NSWorkspace.shared.open(ConsoleLink.marked(session.services.endpoints.base, force: true)) }
     }
 }

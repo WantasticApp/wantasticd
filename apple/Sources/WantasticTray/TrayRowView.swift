@@ -1,3 +1,6 @@
+// AppKit: the Mac's menu-bar tray only. The pure parts of this module
+// (derivations, strings, data declaration) also build for iOS.
+#if os(macOS)
 import AppKit
 
 // The menu's drawn rows, ported from the Objective-C half of the Go tray
@@ -406,3 +409,5 @@ final class TrayRowView: NSView {
             withAttributes: subAttrs)
     }
 }
+
+#endif

@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 import Security
 
 /// The signed-in console session the app keeps: the portal's
@@ -54,7 +55,7 @@ public final class MemoryTokenStore: ConsoleTokenStore, @unchecked Sendable {
 /// this device only. Never in UserDefaults, logs or
 /// the response cache.
 public final class KeychainTokenStore: ConsoleTokenStore, @unchecked Sendable {
-    public static let service = "app.wantastic.mac.console"
+    public static let service = AppIdentity.keychainService
     private let service: String
     private let lock = NSLock()
 

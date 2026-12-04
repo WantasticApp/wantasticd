@@ -20,6 +20,10 @@ public enum ProviderOp: String, Codable, Sendable, CaseIterable {
     /// Support data: the core's last log lines and per-peer P2P state, no
     /// private keys (docs/embed-core-contract.md, core ops).
     case diagnostics
+    /// The extension's own memory (`phys_footprint`, and on iOS what is left
+    /// before the system's limit). Answered by the extension in Swift, not by
+    /// the core (apple/ios/APP_PLAN.md section 5.2).
+    case hostMemory = "host.memory"
 }
 
 /// One request: `{"op": "<op>", ...args}`. Arguments an op does not take
@@ -73,6 +77,7 @@ public struct ProviderRequest: Codable, Equatable, Sendable {
     public static let exitComeback = ProviderRequest(op: .exitComeback)
     public static let accounts = ProviderRequest(op: .accounts)
     public static let diagnostics = ProviderRequest(op: .diagnostics)
+    public static let hostMemory = ProviderRequest(op: .hostMemory)
 
     public static func exitOffer(_ enabled: Bool) -> ProviderRequest {
         ProviderRequest(op: .exitOffer, enabled: enabled)

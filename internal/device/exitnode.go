@@ -1510,6 +1510,18 @@ func (e *exitEngine) useStatusLocked() *ExitUse {
 	return u
 }
 
+// exitSupport is ExitStatus's verdict for an OS: client mode, and why this
+// device cannot offer itself ("" when it can). Only the OS decides here;
+// backend detection runs commands and happens when sharing is actually
+// enabled, so DetectBackend gets a bare host.
+func exitSupport(goos string) (client bool, unsupported string) {
+	client = goos == "darwin" || goos == "linux" || goos == "windows"
+	if _, err := exitnode.DetectBackend(exitnode.Host{OS: goos}); err != nil && errors.Is(err, exitnode.ErrUnsupported) {
+		return client, err.Error()
+	}
+	return client, ""
+}
+
 // ExitStatus reports exit-node state for the local API.
 func (d *Device) ExitStatus() ExitNodeStatus {
 	if d.UsesNetstack() {
@@ -1519,14 +1531,11 @@ func (d *Device) ExitStatus() ExitNodeStatus {
 			ClientUnsupportedReason: "exit node " + netstackUnsupportedReason,
 		}
 	}
-	st := ExitNodeStatus{ClientSupported: runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"}
-	// Only the OS decides support here; backend detection runs commands and
-	// happens when sharing is actually enabled.
-	if _, err := exitnode.DetectBackend(exitnode.Host{OS: runtime.GOOS}); err != nil && errors.Is(err, exitnode.ErrUnsupported) {
-		st.UnsupportedReason = err.Error()
-	} else {
-		st.Supported = true
-	}
+	// The OS the engine plans for, not runtime.GOOS: in embedded mode that is
+	// darwin on every platform (the iOS core's GOOS is "ios"), and
+	// UseExitNode and the offer already pass there.
+	client, unsupported := exitSupport(d.exitHost().OS)
+	st := ExitNodeStatus{ClientSupported: client, UnsupportedReason: unsupported, Supported: unsupported == ""}
 	e := d.exitEngine()
 	if e == nil {
 		return st

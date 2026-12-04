@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 import NetworkExtension
 import os
 
@@ -13,7 +14,7 @@ import os
 /// unit tests exercise `TunnelSession` rather than this class.
 open class PacketTunnelProvider: NEPacketTunnelProvider, TunnelSettingsApplier, @unchecked Sendable {
     private let session: TunnelSession
-    private let logger = Logger(subsystem: "app.wantastic.mac.tunnel", category: "provider")
+    private let logger = Logger(subsystem: AppIdentity.tunnelBundleID, category: "provider")
 
     /// The system creates the provider with this one.
     public override convenience init() {

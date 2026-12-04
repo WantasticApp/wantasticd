@@ -1,0 +1,2 @@
+/* The Local Network prompt (Info.plist NSLocalNetworkUsageDescription). Same text as the Info.plist in English. */
+"NSLocalNetworkUsageDescription" = "Wantastic se conecta directamente a tus otros dispositivos de esta red y pide a tu router que abra un puerto para conexiones directas más rápidas.";

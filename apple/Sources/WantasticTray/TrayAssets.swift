@@ -1,7 +1,11 @@
+// AppKit: the Mac's menu-bar tray only. The pure parts of this module
+// (derivations, strings, data declaration) also build for iOS.
+#if os(macOS)
 import AppKit
 import CoreImage
 import Network
 import WantasticControl
+import WantasticKit
 
 // The menu's images and its one network lookup: the state icon, the login
 // QR code and the public IP. Ported from pkg/runner/tray_view.go,
@@ -39,6 +43,9 @@ func trayIcon(_ state: TrayState, points: CGFloat = 22) -> NSImage {
 /// phone app read.
 @MainActor
 func loginQRImage(_ link: String) -> NSImage? {
+    // The claim page opened from the code carries the app-session marker
+    // (docs/app-sessions.md in the hub repo): no purchase UI.
+    let link = ConsoleLink.marked(link)
     guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
     filter.setValue(Data(link.utf8), forKey: "inputMessage")
     filter.setValue("M", forKey: "inputCorrectionLevel")
@@ -160,3 +167,5 @@ private final class HTTPExchange: @unchecked Sendable {
         c.resume(returning: data)
     }
 }
+
+#endif

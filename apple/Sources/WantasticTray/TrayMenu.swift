@@ -1,6 +1,10 @@
+// AppKit: the Mac's menu-bar tray only. The pure parts of this module
+// (derivations, strings, data declaration) also build for iOS.
+#if os(macOS)
 import AppKit
 import Observation
 import WantasticControl
+import WantasticKit
 
 /// The menu-bar tray: an NSStatusItem and its NSMenu, ported row for row
 /// from the Go tray's macOS layout (pkg/runner/tray.go and the tray_*.go
@@ -1014,8 +1018,10 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         w.show()
     }
 
+    /// Console links carry the app-session marker (`client=app-mac`), so the
+    /// web console shows no purchase UI (I-D4, guidelines 3.1.1 / 3.1.3).
     private func open(_ link: String) {
-        guard !link.isEmpty, let url = URL(string: link) else { return }
+        guard !link.isEmpty, let url = URL(string: ConsoleLink.marked(link)) else { return }
         if !NSWorkspace.shared.open(url) {
             notice.report(okText: "", notice: "", error: s("error.open.browser"))
             render()
@@ -1089,3 +1095,5 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         }
     }
 }
+
+#endif

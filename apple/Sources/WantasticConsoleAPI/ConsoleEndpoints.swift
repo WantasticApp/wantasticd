@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 
 /// Where the console lives: the websocket, the session endpoints and the web
 /// pages "Open in browser" goes to. Production is
@@ -58,6 +59,9 @@ public struct ConsoleEndpoints: Sendable, Equatable {
 
     public var session: URL { base.appendingPathComponent("api/session") }
     public var logout: URL { base.appendingPathComponent("api/logout") }
+    /// The app hand-off exchange (I-D2, docs/app-console-handoff.md): a
+    /// one-time code from the claim approval for the console session.
+    public var appHandoffExchange: URL { base.appendingPathComponent("api/app-handoff/exchange") }
 
     /// The web console page for a native screen.
     public func web(_ page: WebPage) -> URL {
@@ -68,7 +72,7 @@ public struct ConsoleEndpoints: Sendable, Equatable {
     /// it per session and lists it under the account's sessions.
     public static func userAgent(appVersion: String, osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
         let os = "\(osVersion.majorVersion).\(osVersion.minorVersion)" + (osVersion.patchVersion > 0 ? ".\(osVersion.patchVersion)" : "")
-        return "Wantastic/\(appVersion) (macOS \(os); native)"
+        return "Wantastic/\(appVersion) (\(AppIdentity.platformName) \(os); native)"
     }
 }
 

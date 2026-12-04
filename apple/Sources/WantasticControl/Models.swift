@@ -534,3 +534,29 @@ extension KeyedDecodingContainer {
         try decodeIfPresent(T.self, forKey: key) ?? fallback
     }
 }
+
+/// The extension's memory (`host.memory`): `phys_footprint` is what iOS
+/// counts against the packet tunnel's limit; `available` is what is left
+/// before it (iOS only, 0 elsewhere).
+public struct HostMemory: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var physFootprint: UInt64
+    public var available: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case ok, physFootprint = "phys_footprint", available
+    }
+
+    public init(ok: Bool = false, physFootprint: UInt64 = 0, available: UInt64 = 0) {
+        self.ok = ok
+        self.physFootprint = physFootprint
+        self.available = available
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        physFootprint = (try? c.decode(UInt64.self, forKey: .physFootprint)) ?? 0
+        available = (try? c.decode(UInt64.self, forKey: .available)) ?? 0
+    }
+}

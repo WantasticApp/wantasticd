@@ -155,7 +155,7 @@ private func makeController(_ tunnel: FakeTunnel, clock: StepClock? = nil) -> Tu
     let ops = ProviderOp.allCases.map(\.rawValue)
     #expect(ops == ["status", "connect", "disconnect", "exitnode.status", "exitnode.offer", "exitnode.jumpto",
                     "exitnode.comeback", "localaccess", "ping", "accounts", "accounts.add", "accounts.use",
-                    "accounts.remove", "accounts.rename", "diagnostics"])
+                    "accounts.remove", "accounts.rename", "diagnostics", "host.memory"])
 }
 
 @MainActor

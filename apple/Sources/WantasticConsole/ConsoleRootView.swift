@@ -184,6 +184,11 @@ struct ConsoleSplitView: View {
     }
 }
 
+#endif
+
+// The pieces below are plain SwiftUI and shared with the iOS screens
+// (iOS/ConsoleTabRoot.swift).
+
 /// "Connecting…", "Connection lost. Reconnecting…".
 struct ConnectionBanner: View {
     let session: ConsoleSession
@@ -334,5 +339,3 @@ struct PresenceLabel: View {
         }
     }
 }
-
-#endif

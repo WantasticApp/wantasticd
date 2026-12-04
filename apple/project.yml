@@ -1,17 +1,21 @@
-# Wantastic for macOS: the signed menu-bar app and its packet tunnel app
-# extension (CONTRACT.md). Generate the Xcode project with
+# Wantastic for macOS (the signed menu-bar app and its packet tunnel app
+# extension, CONTRACT.md) and for iPhone/iPad (WantasticiOS and
+# WantasticTunneliOS, ios/APP_PLAN.md). Generate the Xcode project with
 #
 #   cd apple && xcodegen generate
 #
 # Wantastic.xcodeproj is generated (gitignored); this file is the source.
 # The Go core (core/libwantastic.a) comes from `make apple-core` at the repo
-# root and must exist before building. See RUNNING.md.
+# root and must exist before building; the iOS core
+# (core/Wantastic.xcframework) from `make ios-core`. See RUNNING.md and
+# ios/README.md.
 name: Wantastic
 
 options:
   bundleIdPrefix: app.wantastic
   deploymentTarget:
     macOS: "14.0"
+    iOS: "17.0"
   createIntermediateGroups: true
   developmentLanguage: en
 
@@ -29,12 +33,12 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
+    # Ignored by the iOS targets.
     ENABLE_HARDENED_RUNTIME: YES
-    # The Go core: a universal (arm64 + x86_64) static archive. Both
-    # bundles link it: the extension runs the engine, the app only asks it
-    # the sessionless claim ops (claim.wait, config.from_claim) at sign-in.
-    LIBRARY_SEARCH_PATHS: $(inherited) $(PROJECT_DIR)/core
-    OTHER_LDFLAGS: $(inherited) -lwantastic -lresolv
+    # LIBRARY_SEARCH_PATHS / OTHER_LDFLAGS for the macOS core live in the two
+    # macOS targets: at project level the iOS targets would inherit them and
+    # link the macOS core/libwantastic.a. The iOS targets link
+    # core/Wantastic.xcframework instead.
     DEAD_CODE_STRIPPING: YES
     # A plain executable in Debug too (no Previews debug dylib), so the
     # extension the system loads is laid out as in Release.
@@ -109,6 +113,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.mac
         PRODUCT_NAME: Wantastic
+        # The Go core: a universal (arm64 + x86_64) static archive. Both
+        # bundles link it: the extension runs the engine, the app only asks it
+        # the sessionless claim ops (claim.wait, config.from_claim) at sign-in.
+        LIBRARY_SEARCH_PATHS: $(inherited) $(PROJECT_DIR)/core
+        OTHER_LDFLAGS: $(inherited) -lwantastic -lresolv
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: App/Wantastic.entitlements
       configs:
@@ -157,6 +166,11 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.mac.tunnel
+        # The Go core: a universal (arm64 + x86_64) static archive. Both
+        # bundles link it: the extension runs the engine, the app only asks it
+        # the sessionless claim ops (claim.wait, config.from_claim) at sign-in.
+        LIBRARY_SEARCH_PATHS: $(inherited) $(PROJECT_DIR)/core
+        OTHER_LDFLAGS: $(inherited) -lwantastic -lresolv
         # The bundle is WantasticTunnel.appex; the module gets another name
         # so it does not shadow the package's WantasticTunnel module.
         PRODUCT_NAME: WantasticTunnel
@@ -168,3 +182,157 @@ targets:
           PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel Mac Development
         Release:
           PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel Mac App Store
+
+  # ---------------------------------------------------------------------
+  # iPhone and iPad (ios/APP_PLAN.md section 6). Until the owner's iOS
+  # profiles are installed, build with CODE_SIGNING_ALLOWED=NO; the manual
+  # signing settings below are what the signed build uses.
+  # ---------------------------------------------------------------------
+  WantasticiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ios/App
+      - path: ../docs/app-store/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - target: WantasticTunneliOS
+        embed: true
+        codeSign: true
+      # The Go core (static; ios-arm64 and simulator slices). The app uses
+      # it only for claim.wait, config.from_claim and version.
+      - framework: core/Wantastic.xcframework
+        embed: false
+      - package: WantasticPackage
+        product: WantasticAppModel
+      - package: WantasticPackage
+        product: WantasticConsole
+      - package: WantasticPackage
+        product: WantasticConsoleAPI
+      - package: WantasticPackage
+        product: WantasticControl
+      - package: WantasticPackage
+        product: WantasticKit
+      - package: WantasticPackage
+        product: WantasticTray
+      - package: WantasticPackage
+        product: WantasticTunnel
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework
+      - sdk: NetworkExtension.framework
+      - sdk: AuthenticationServices.framework
+      - sdk: SafariServices.framework
+      - sdk: libresolv.tbd
+    info:
+      path: ios/App/Info.plist
+      properties:
+        CFBundleDisplayName: Wantastic
+        CFBundleName: Wantastic
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, fr, ar, es, de]
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        LSApplicationCategoryType: public.app-category.utilities
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: app.wantastic.ios
+            CFBundleURLSchemes: [wantastic]
+        # WireGuard and Go's TLS: standard encryption, as the Mac app.
+        ITSAppUsesNonExemptEncryption: true
+        NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
+        # No UIBackgroundModes: the extension carries the tunnel (2.5.4).
+    entitlements:
+      path: ios/App/Wantastic.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.wantastic.ios
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.ios
+        PRODUCT_NAME: Wantastic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_ENTITLEMENTS: ios/App/Wantastic.entitlements
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic iOS Development
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic iOS App Store
+
+  WantasticTunneliOS:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      # The same principal class as macOS (a subclass of
+      # WantasticTunnel.PacketTunnelProvider); only the plist and the
+      # entitlements (TunnelExtensioniOS/) differ.
+      - path: TunnelExtension/PacketTunnel.swift
+      - path: ../docs/app-store/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      # <lang>.lproj/InfoPlist.strings: the Local Network purpose string in
+      # the five languages (the app's are under ios/App).
+      - path: TunnelExtensioniOS/Localized
+        buildPhase: resources
+    dependencies:
+      - framework: core/Wantastic.xcframework
+        embed: false
+      - package: WantasticPackage
+        product: WantasticTunnel
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework
+      - sdk: NetworkExtension.framework
+      - sdk: libresolv.tbd
+    info:
+      path: TunnelExtensioniOS/Info.plist
+      properties:
+        CFBundleDisplayName: Wantastic Tunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnel
+    entitlements:
+      path: TunnelExtensioniOS/WantasticTunnel.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.wantastic.ios
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.ios.tunnel
+        # WantasticTunnel.appex; the module is renamed so it does not shadow
+        # the package's WantasticTunnel module.
+        PRODUCT_NAME: WantasticTunnel
+        PRODUCT_MODULE_NAME: WantasticTunnelExtension
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: TunnelExtensioniOS/WantasticTunnel.entitlements
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel iOS Development
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel iOS App Store

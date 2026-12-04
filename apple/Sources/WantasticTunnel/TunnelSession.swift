@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 import os
 
 /// Applies settings to the tunnel interface. The provider does it with
@@ -14,7 +15,7 @@ public actor TunnelSession {
     private let engine: any CoreEngine
     private let findTunFD: @Sendable () -> Int32?
     private weak var applier: (any TunnelSettingsApplier)?
-    private let logger = Logger(subsystem: "app.wantastic.mac.tunnel", category: "session")
+    private let logger = Logger(subsystem: AppIdentity.tunnelBundleID, category: "session")
 
     private var running = false
     /// The start in flight. `stop` cancels it and waits for it before it
@@ -174,6 +175,8 @@ public actor TunnelSession {
         guard let json = String(data: message, encoding: .utf8) else {
             return Self.errorReply("request is not UTF-8")
         }
+        // The extension's own memory: answered here, the core is not asked.
+        if HostMemoryProbe.matches(json) { return Data(HostMemoryProbe.reply().utf8) }
         let engine = engine
         let reply = await Self.offPool { engine.request(json) }
         guard let reply else { return Self.errorReply("no reply from the core") }

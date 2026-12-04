@@ -82,6 +82,18 @@ private let exitNodeOn = contractExample.replacingOccurrences(of: #""default_rou
         #expect((object["error"] as? String)?.isEmpty == false)
     }
 
+    @Test func hostMemoryIsAnsweredByTheExtensionNotTheCore() async throws {
+        let engine = FakeCoreEngine()
+        let reply = await makeSession(engine).request(Data(#"{"op":"host.memory"}"#.utf8))
+        let object = try #require(try JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        #expect(object["ok"] as? Bool == true)
+        #expect((object["phys_footprint"] as? NSNumber)?.uint64Value ?? 0 > 0)
+        #expect(object["available"] != nil)
+        #expect(engine.state.withLockUnchecked { $0.requests }.isEmpty)
+        // An op that only mentions the name is still the core's.
+        #expect(!HostMemoryProbe.matches(#"{"op":"accounts.rename","name":"host.memory"}"#))
+    }
+
     @Test func nonUTF8MessageIsRefused() async throws {
         let engine = FakeCoreEngine()
         let reply = await makeSession(engine).request(Data([0xFF, 0xFE]))

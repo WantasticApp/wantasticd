@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import Foundation
 
 // The data declaration guideline 5.4 asks for before the service is used
@@ -36,13 +38,14 @@ public enum DataDeclaration {
 
     /// The window's paragraphs in order: bold lead-in (may be empty) and
     /// the rest. (No Ask AI paragraph: the Mac app has no Ask AI.)
-    static func paragraphs(_ s: TrayStrings) -> [(lead: String, text: String)] {
+    public static func paragraphs(_ s: TrayStrings) -> [(lead: String, text: String)] {
         [(s("consent.collect.lead"), s("consent.collect")),
          (s("consent.traffic.lead"), s("consent.traffic")),
          (s("consent.use.lead"), s("consent.use"))]
     }
 }
 
+#if os(macOS)
 /// The declaration's window. `.firstUse` has Continue, which records the
 /// acceptance and calls onAccept; closing it otherwise quits the app without
 /// saving anything. `.review` (from the About menu) has Close instead.
@@ -237,3 +240,5 @@ private final class DeclarationPanel: NSWindow {
         return super.performKeyEquivalent(with: event)
     }
 }
+
+#endif

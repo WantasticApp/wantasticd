@@ -96,7 +96,7 @@ public final class ConsoleSession {
     @ObservationIgnored private var listeners: [UUID: AsyncStream<ConsoleEvent>.Continuation] = [:]
     @ObservationIgnored private var pumps: [Task<Void, Never>] = []
     @ObservationIgnored private var token: String?
-    @ObservationIgnored private let logger = Logger(subsystem: "app.wantastic.mac", category: "console")
+    @ObservationIgnored private let logger = Logger(subsystem: AppIdentity.appBundleID, category: "console")
 
     public init(services: ConsoleServices, strings: ConsoleStrings, host: (any ConsoleHost)? = nil) {
         self.services = services
@@ -170,6 +170,27 @@ public final class ConsoleSession {
         }
     }
 
+    /// The one-sign-in hand-off (I-D2) produced a console session: keep it
+    /// and connect with it, as a stored session at launch.
+    public func adopt(_ session: StoredSession) async {
+        try? services.tokens.save(session)
+        token = session.token
+        tenantID = session.tenantID
+        email = session.email
+        notice = nil
+        if pumps.isEmpty { startPumps() }
+        phase = .signedIn
+        do {
+            if let tenant = try await services.connection.open(token: session.token, knownTenant: session.tenantID) {
+                tenantID = tenant
+            } else {
+                await sessionEnded()
+            }
+        } catch {
+            logger.info("console offline after the hand-off")
+        }
+    }
+
     /// Signs this console out (this account only). The Mac's tunnel is a
     /// separate sign-in and stays as it is.
     public func signOut() async {
@@ -240,8 +261,11 @@ public final class ConsoleSession {
     /// disabled, with `conn.offlineWrites` as their tooltip.
     public var canWrite: Bool { !isOffline }
 
+    /// Opens the web console page with the app-session marker
+    /// (`client=app-ios` / `app-mac`, I-D4), so the visit shows no purchase
+    /// UI. The endpoints' base is always the console, staging included.
     public func open(_ page: WebPage) {
-        host?.open(services.endpoints.web(page))
+        host?.open(ConsoleLink.marked(services.endpoints.web(page), force: true))
     }
 
     public var thisMacPublicKey: String? { host?.thisMacPublicKey }

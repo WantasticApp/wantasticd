@@ -890,7 +890,7 @@ keying stable when two peers share a hostname or IP; onboarding order
 | **2.5.4 Background** | No `UIBackgroundModes`. The tunnel runs in the extension, which iOS keeps alive while the VPN is on; the app does nothing in the background (claim waits pause and resume) | 5.1, 6.2 |
 | **5.1.1(v) Account deletion** | In the app: Console › Account › Delete account, also reachable from Settings › Delete account; no support contact needed. Until `47cefb12` (hub + portal) is deployed, the sheet opens the web console's deletion page directly (allowed: a direct link to the deletion page) | 4.3, 4.4 |
 | **5.1.1(i), 5.1.2 Privacy** | Privacy policy and terms in Settings; the privacy label matches the Mac's; `PrivacyInfo.xcprivacy` in both bundles | 4.4, 10.3 |
-| **2.3 Accurate metadata** | Screenshots from the real app on a real device (iPhone 6.9" and iPad 13"), connected to a demo network; description lists only what the iOS app does (no "offer exit node" on iOS, no Ask AI); no claims the app cannot back | 10.3 |
+| **2.3 Accurate metadata** | Screenshots from the real app on a real device (iPhone 6.9" and iPad 13"), connected to a demo network; description lists only what the iOS app does (it does list "Allow this iPhone as exit node", I-D1 in section 14; no Ask AI); no claims the app cannot back | 10.3 |
 | **2.5.5 IPv6** | Reviewers test on IPv6-only NAT64. The core dials the hub through the NAT64 prefix (`internal/device/nat64.go`). Test with the Mac's "Create NAT64 Network" sharing (RUNNING.md) with the iPhone joined to it | Phase 1 device gate |
 | **3.1.1 / 3.1.3** | No purchases in the app, no link or call to action to buy; Billing shows status only. Risk: "Open in browser" rows lead to web console pages that show upgrade buttons (I-D4) | 4.3 |
 | **2.5.1 / 2.5.2** | Public APIs only (`TunnelFileDescriptor` uses `getpeername`/`getsockopt`, as WireGuard's App Store apps); the Go core is compiled in, no downloaded code, no self-update in embedded mode | 5.2 |
@@ -942,7 +942,7 @@ signing; the device gates wait for the owner's App IDs/profiles.
 ### 9.2 Out of Phase 1
 
 On-demand (5.6), sleep/wake `power.changed`, widgets/Control
-Center/Shortcuts (5.7), exit-node offering, direct-peer cap, native
+Center/Shortcuts (5.7), direct-peer cap, native
 passkeys, console phases N2–N10 (security settings, exit nodes and local
 access of other devices, access control, topology, WUSP pages, add device,
 team, billing history), iPad multi-window, the portal claim redirect, a
@@ -1041,8 +1041,12 @@ picks them, falling back to the Mac key.
   (CA92.1, the declaration acceptance). Same collected-data answers as the
   Mac.
 - `review-notes.md`: an iOS section (demo account and throwaway deletion
-  account, sign-in steps through the web sheet, prompt order, no exit node
-  offering on iOS).
+  account, sign-in steps through the web sheet, prompt order) and one
+  sentence on the exit-node offer (I-D1): "Off until the user turns it on. When the user
+  turns it on, other devices in the user's own private network may send
+  their internet traffic through this iPhone; the footer states the battery,
+  mobile data and memory cost. Nothing is shared with other users or
+  third parties." (Guidelines 2.4.2 and 5.4 are the risk.)
 - `listing.md`, `screenshots.md`: iOS description and iPhone/iPad
   screenshot list (2.3).
 - `vpn-consent-screen.md`: an iOS section (full-screen cover, no Decline,
@@ -1144,3 +1148,54 @@ Owner decisions:
   console (recommended), or ask in the app before opening the sheet.
 - **I-D8** iOS app not offered on Apple silicon Macs (recommended; the Mac
   app exists).
+
+---
+
+## 14. Owner decisions of 4 Dec 2026 and the Phase 1 build
+
+These override the recommendations above where they differ.
+
+- **I-D1 kept:** "Allow this iPhone/iPad as exit node" is on Home (the
+  tray's `exitnode.offer`, the core's userspace forwarder; nothing in
+  the iOS budget turns it off). Cost, stated in the row's footer: battery,
+  mobile data and extension memory (each forwarded flow and its buffers live
+  inside the 50 MiB extension; under heavy use the system may restart the
+  VPN). Measure it in the device gate with `host.memory` while another
+  device uses this one as its exit. App Store text (10.3) must then list
+  the exit-node offer for iOS too.
+- **I-D2 one sign-in:** the claim link carries a PKCE hand-off request;
+  the portal contract is `docs/app-console-handoff.md` (portal side not
+  built yet). Until it exists the Console tab falls back to its own
+  sign-in.
+- **I-D4:** every console URL the apps open carries `client=app-ios` /
+  `client=app-mac` (`WantasticKit.ConsoleLink`, per
+  ISPApp-TunnelHub `docs/app-sessions.md`), Mac included.
+- Other I-D items: the recommended option (I-D3 portal redirect is the
+  hand-off's `return_to`; I-D5 Console tab ships; I-D6 on-demand off,
+  Phase 3; I-D7 model name pre-filled; I-D8 not on Apple silicon Macs).
+- Paths: the app is `apple/ios/App/`; the extension's generated plist and
+  entitlements are in `apple/TunnelExtensioniOS/` (the extension's source
+  is still `apple/TunnelExtension/PacketTunnel.swift`).
+- **Core follow-up F6 (fixed):**
+  in embedded mode the engine already plans for darwin (`exitHost().OS`),
+  so `UseExitNode` and the offer passed on iOS; only `ExitStatus` read
+  `runtime.GOOS` ("ios") for `ClientSupported` and `DetectBackend`. It now
+  uses the engine's OS (`exitSupport`, test
+  `TestExitStatusFollowsEngineOS`). The local
+  `apple/core/Wantastic.xcframework` was rebuilt from HEAD 5573280 plus this
+  change (version `v1.0.100-21-g5573280-exitstatus`, without the uncommitted
+  wantasticmesh work); any other checkout needs `make ios-core`. With an
+  older core the offer footer says "Exit nodes are not available on this
+  iPhone right now." in the app's language (not the core's English reason)
+  and the picker says the same.
+- **Review follow-ups (4 Dec 2026):** the iOS state directory (App Group
+  container) is excluded from backups (`TunnelConfiguration.stateDirectory`);
+  copies carry no bidi marks (`IOSStrings.plain`, `CopyableRow` value vs
+  display); the Local Network purpose string is localized
+  (`ios/App/<lang>.lproj`, `TunnelExtensioniOS/Localized/<lang>.lproj`);
+  the hand-off's sheet closing is `HandoffFlow` (waits for the callback
+  only once the portal redirects); the hand-off contract now requires an
+  https callback, a consent line and re-authentication for destructive
+  operations (`docs/app-console-handoff.md`, security requirement).
+- Not in this build: `network.changed` `transport`/`metered` (moved to
+  Phase 3), a support link (no console route exists).

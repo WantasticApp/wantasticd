@@ -11,9 +11,14 @@ import WantasticKit
 public struct ConsoleStrings: Sendable {
     public static let languages = ["en", "fr", "ar", "es", "de"]
     public let language: String
+    /// The device the app runs on. Keys that name "this Mac" have iPhone and
+    /// iPad variants (`<key>.iphone`, `<key>.ipad`, ConsoleDeviceCatalog.swift);
+    /// on the Mac the base key is used.
+    public let device: ConsoleDevice
 
-    public init(_ language: String) {
+    public init(_ language: String, device: ConsoleDevice = .mac) {
         self.language = Self.languages.contains(language) ? language : "en"
+        self.device = device
     }
 
     public static let english = ConsoleStrings("en")
@@ -25,11 +30,18 @@ public struct ConsoleStrings: Sendable {
     /// The template for key (else English, else the key) with `{name}`
     /// placeholders filled.
     public func callAsFunction(_ key: String, _ values: [String: String] = [:]) -> String {
-        var text = consoleCatalog[language]?[key] ?? consoleCatalog["en"]?[key] ?? key
+        var text = deviceVariant(key) ?? consoleCatalog[language]?[key] ?? consoleCatalog["en"]?[key] ?? key
         for (name, value) in values {
             text = text.replacingOccurrences(of: "{\(name)}", with: value)
         }
         return text
+    }
+
+    /// The iPhone/iPad wording of key, if it has one (else nil: the base key).
+    private func deviceVariant(_ key: String) -> String? {
+        guard device != .mac else { return nil }
+        let variant = key + "." + device.rawValue
+        return consoleDeviceCatalog[language]?[variant] ?? consoleDeviceCatalog["en"]?[variant]
     }
 
     /// Text that must stay left to right inside Arabic (IP addresses, keys,
@@ -122,6 +134,11 @@ public struct ConsoleStrings: Sendable {
         let text = self(key)
         return text == key ? nil : text
     }
+}
+
+/// The device the console runs on, for the "this Mac" wording.
+public enum ConsoleDevice: String, Sendable, CaseIterable {
+    case mac, iphone, ipad
 }
 
 extension EnvironmentValues {

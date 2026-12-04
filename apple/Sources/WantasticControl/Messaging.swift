@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 import NetworkExtension
 
 /// Why a request to the tunnel did not produce a result.
@@ -188,7 +189,7 @@ private final class ResumeOnce: @unchecked Sendable {
 public final class SystemTunnel: TunnelManaging {
     /// The extension's bundle identifier (placeholder until the Xcode
     /// project fixes the team and bundle IDs).
-    public static let defaultProviderBundleID = "app.wantastic.mac.tunnel"
+    public static let defaultProviderBundleID = AppIdentity.tunnelBundleID
     /// The start option carrying the account configuration
     /// (WantasticTunnel's TunnelConfiguration.configOption).
     public static let configOption = "config"

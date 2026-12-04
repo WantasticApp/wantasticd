@@ -1,12 +1,13 @@
 import CryptoKit
 import Foundation
+import WantasticKit
 
 /// The last good reply of each read, per account, so screens can show data
 /// while offline. Files live in the App Group container under
 /// `console-cache/<account>/`, are written atomically and are deleted on
 /// sign-out and account deletion. Never the session token.
 public final class ResponseCache: Sendable {
-    public static let appGroup = "group.app.wantastic.mac"
+    public static let appGroup = AppIdentity.appGroup
     private let root: URL?
 
     /// root nil: a cache that keeps nothing.

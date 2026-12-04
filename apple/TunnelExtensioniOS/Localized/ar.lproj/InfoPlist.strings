@@ -1,0 +1,2 @@
+/* The Local Network prompt (Info.plist NSLocalNetworkUsageDescription). Same text as the Info.plist in English. */
+"NSLocalNetworkUsageDescription" = "يتصل Wantastic مباشرةً بأجهزتك الأخرى على هذه الشبكة، ويطلب من الموجّه لديك فتح منفذ لاتصالات مباشرة أسرع.";

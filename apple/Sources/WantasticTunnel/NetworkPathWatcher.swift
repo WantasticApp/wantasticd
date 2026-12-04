@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import WantasticKit
 import Network
 
 /// The parts of a network path that tell the core it moved: the physical
@@ -164,7 +165,7 @@ public final class NetworkPathWatcher: @unchecked Sendable {
     private let debounce: DispatchTimeInterval
     private let onChange: @Sendable (String) -> Void
     // Everything below is confined to `queue`.
-    private let queue = DispatchQueue(label: "app.wantastic.mac.tunnel.path")
+    private let queue = DispatchQueue(label: AppIdentity.tunnelBundleID + ".path")
     private var running = false
     private var reported: NetworkPathSnapshot?
     private var latest: NetworkPathSnapshot?

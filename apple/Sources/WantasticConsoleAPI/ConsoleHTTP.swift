@@ -76,6 +76,37 @@ public struct ConsoleHTTP: Sendable {
 
     /// Ends the portal session (this account only). Best effort: the token
     /// is forgotten locally either way.
+    /// The one-sign-in hand-off (I-D2, docs/app-console-handoff.md): trades
+    /// the one-time code the portal returned to `wantastic://claimed` and
+    /// the PKCE verifier for the console session, answered like
+    /// `/api/session` (the `tenant_session` cookie, `tenant_id`, `email`,
+    /// `expires_at`). Any failure, a 404 from a portal without the endpoint
+    /// included, leaves the console's own sign-in.
+    public func exchangeAppHandoff(code: String, verifier: String, devicePublicKey: String,
+                                   client: String = AppIdentity.consoleClient) async throws -> StoredSession {
+        var request = jsonRequest(endpoints.appHandoffExchange)
+        let body: [String: Any] = [
+            "code": code,
+            "code_verifier": verifier,
+            "device_public_key": devicePublicKey,
+            "client": client,
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await http.perform(request)
+        guard (200..<300).contains(response.statusCode) else { throw ConsoleHTTPError.status(response.statusCode) }
+        guard let cookie = Self.sessionCookie(response, url: endpoints.appHandoffExchange) else {
+            throw ConsoleHTTPError.noSessionCookie
+        }
+        let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard let tenantID = payload?["tenant_id"] as? String, !tenantID.isEmpty else {
+            throw ConsoleHTTPError.badResponse
+        }
+        let email = payload?["email"] as? String ?? ""
+        let reported = (payload?["expires_at"] as? String).flatMap { FlexDate.parse($0) }
+        return StoredSession(token: cookie.value, expiresAt: reported ?? cookie.expiresDate ?? Date().addingTimeInterval(30 * 86_400),
+                             tenantID: tenantID, email: email)
+    }
+
     public func logout(token: String) async {
         var request = jsonRequest(endpoints.logout)
         request.setValue("\(Self.cookieName)=\(token)", forHTTPHeaderField: "Cookie")

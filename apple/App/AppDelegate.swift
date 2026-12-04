@@ -2,6 +2,7 @@ import AppKit
 import os
 import WantasticConsole
 import WantasticControl
+import WantasticKit
 import WantasticTray
 import WantasticTunnel
 
@@ -184,7 +185,8 @@ extension AppDelegate: ConsoleHost {
         signInIfNeeded(controller)
     }
 
+    /// Console pages carry the app-session marker (I-D4): no purchase UI.
     func open(_ url: URL) {
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.open(ConsoleLink.marked(url))
     }
 }

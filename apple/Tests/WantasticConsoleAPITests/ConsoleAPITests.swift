@@ -261,6 +261,26 @@ final class FakeHTTP: HTTPTransport, @unchecked Sendable {
         }
     }
 
+    @Test func appHandoffExchangeReturnsTheConsoleSession() async throws {
+        let http = FakeHTTP(headers: ["Set-Cookie": "tenant_session=hand123; Path=/; HttpOnly; Secure; SameSite=Lax"],
+                            body: #"{"tenant_id":"acme","email":"a@b.c","expires_at":"2027-01-02T00:00:00Z"}"#)
+        let client = ConsoleHTTP(endpoints: .production, http: http, userAgent: "UA")
+        let session = try await client.exchangeAppHandoff(code: "one-time", verifier: "v", devicePublicKey: "k", client: "app-ios")
+        #expect(session.token == "hand123" && session.tenantID == "acme" && session.email == "a@b.c")
+        let request = try #require(http.requests.first)
+        #expect(request.url?.absoluteString == "https://console.wantastic.app/api/app-handoff/exchange")
+        let body = jsonObject(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+        #expect(body["code"] as? String == "one-time" && body["code_verifier"] as? String == "v")
+        #expect(body["device_public_key"] as? String == "k" && body["client"] as? String == "app-ios")
+    }
+
+    @Test func aPortalWithoutTheHandoffRefusesIt() async {
+        let client = ConsoleHTTP(endpoints: .production, http: FakeHTTP(status: 404), userAgent: "UA")
+        await #expect(throws: ConsoleHTTPError.status(404)) {
+            _ = try await client.exchangeAppHandoff(code: "c", verifier: "v", devicePublicKey: "k")
+        }
+    }
+
     @Test func logoutSignsOutThisAccountOnly() async throws {
         let http = FakeHTTP()
         await ConsoleHTTP(endpoints: .production, http: http, userAgent: "UA").logout(token: "abc123")

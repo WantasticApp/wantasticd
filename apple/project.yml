@@ -184,9 +184,9 @@ targets:
           PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel Mac App Store
 
   # ---------------------------------------------------------------------
-  # iPhone and iPad (ios/APP_PLAN.md section 6). Until the owner's iOS
-  # profiles are installed, build with CODE_SIGNING_ALLOWED=NO; the manual
-  # signing settings below are what the signed build uses.
+  # iPhone and iPad (ios/APP_PLAN.md section 6). Manual signing: the
+  # profiles are named by UUID because the development and App Store
+  # profiles share names ("Wantastic ios", "Wantastic iOS tunnel").
   # ---------------------------------------------------------------------
   WantasticiOS:
     type: application
@@ -274,9 +274,12 @@ targets:
         CODE_SIGN_ENTITLEMENTS: ios/App/Wantastic.entitlements
       configs:
         Debug:
-          PROVISIONING_PROFILE_SPECIFIER: Wantastic iOS Development
+          # xcodegen's iOS preset would set "iPhone Developer" for both.
+          CODE_SIGN_IDENTITY: Apple Development
+          PROVISIONING_PROFILE_SPECIFIER: 54f7c779-0398-481f-99cf-6b1a70403b1b
         Release:
-          PROVISIONING_PROFILE_SPECIFIER: Wantastic iOS App Store
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: 7907a9dc-68c8-4e7d-82da-32f913ff8a4e
 
   WantasticTunneliOS:
     type: app-extension
@@ -333,9 +336,11 @@ targets:
         SKIP_INSTALL: YES
       configs:
         Debug:
-          PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel iOS Development
+          CODE_SIGN_IDENTITY: Apple Development
+          PROVISIONING_PROFILE_SPECIFIER: 1c279ec6-6f87-4a5a-b2b5-1fa53e6e1706
         Release:
-          PROVISIONING_PROFILE_SPECIFIER: Wantastic Tunnel iOS App Store
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: 0003da72-c647-4d5e-943a-e38da8d7a8ec
 
 # The Mac app's direct (Developer ID) flavour is in project-direct.yml
 # (WantasticDirect.xcodeproj): it alone resolves Sparkle, so the App Store

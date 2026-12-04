@@ -158,7 +158,7 @@ struct CopyableRow: View {
         let shown = display ?? value
         LabeledContent(title) {
             let text = Text(shown)
-                .font(monospaced ? .body.monospaced() : .body)
+                .font(monospaced ? .callout.monospaced() : .callout)
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .multilineTextAlignment(.trailing)
@@ -168,6 +168,7 @@ struct CopyableRow: View {
                 text
             }
         }
+        .font(.callout)
         .contextMenu {
             Button(copyTitle, systemImage: "doc.on.doc") { Clipboard.copy(value) }
         }

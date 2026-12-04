@@ -28,19 +28,26 @@ struct SettingsView: View {
             accounts
             consoleSection
             Section(s("settings.privacy")) {
-                Button(s("settings.declaration")) { showDeclaration = true }
-                Button(s("settings.privacyPolicy")) { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.privacyPolicyURL)) }
-                Button(s("settings.terms")) { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.termsURL)) }
+                Group {
+                    Button(s("settings.declaration")) { showDeclaration = true }
+                    Button(s("settings.privacyPolicy")) { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.privacyPolicyURL)) }
+                    Button(s("settings.terms")) { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.termsURL)) }
+                }
+                .settingsRow()
             }
             diagnosticsSection
             Section(s("settings.language")) {
                 Button(s("settings.languageChange")) {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                 }
+                .settingsRow()
             }
             about
         }
+        .denseList()
         .navigationTitle(s("settings.title"))
+        .adaptiveTitleDisplay()
+        .accessibilityIdentifier("settingsList")
         .task {
             await model.refreshAccounts()
             memory = await model.extensionMemory()
@@ -113,10 +120,13 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityAddTraits(account.active ? .isSelected : [])
+                    .settingsRow()
                 }
                 Button(s("settings.addAccount"), systemImage: "plus") { Task { await model.addAccount() } }
+                    .settingsRow()
             } else if let active = model.controller.accounts.first(where: \.active) {
                 LabeledContent(s("settings.active"), value: active.name)
+                    .settingsRow()
             }
         } header: {
             Text(s("settings.accounts"))
@@ -129,12 +139,16 @@ struct SettingsView: View {
 
     private var consoleSection: some View {
         Section {
-            if let console = model.console, console.phase == .signedIn {
-                LabeledContent(s("settings.console"), value: s("settings.consoleSignedIn", ["email": s.ltr(console.email)]))
-            } else {
-                LabeledContent(s("settings.console"), value: s("settings.consoleSignedOut"))
+            Group {
+                if let console = model.console, console.phase == .signedIn {
+                    LabeledContent(s("settings.console"), value: s("settings.consoleSignedIn", ["email": s.ltr(console.email)]))
+                } else {
+                    LabeledContent(s("settings.console"), value: s("settings.consoleSignedOut"))
+                }
+                Button(s("settings.deleteAccount"), role: .destructive) { model.showAccountDeletion() }
+                    .accessibilityIdentifier("settingsDeleteAccount")
             }
-            Button(s("settings.deleteAccount"), role: .destructive) { model.showAccountDeletion() }
+            .settingsRow()
         } footer: {
             Text(s("settings.deleteAccountFooter"))
         }
@@ -144,28 +158,31 @@ struct SettingsView: View {
 
     private var diagnosticsSection: some View {
         Section {
-            Button {
-                Task { await buildDiagnostics(); if let diagnostics { Clipboard.copy(diagnostics) } }
-            } label: {
-                Label(s("settings.copyDiagnostics"), systemImage: "doc.on.doc")
-            }
-            if let diagnostics {
-                ShareLink(item: DiagnosticsFile(text: diagnostics), preview: SharePreview("wantastic-diagnostics.txt")) {
-                    Label(s("settings.shareDiagnostics"), systemImage: "square.and.arrow.up")
-                }
-            } else {
+            Group {
                 Button {
-                    Task { await buildDiagnostics() }
+                    Task { await buildDiagnostics(); if let diagnostics { Clipboard.copy(diagnostics) } }
                 } label: {
-                    HStack {
-                        Label(buildingDiagnostics ? s("settings.diagnosticsPreparing") : s("settings.shareDiagnostics"),
-                              systemImage: "square.and.arrow.up")
-                        if buildingDiagnostics { Spacer(); ProgressView() }
-                    }
+                    Label(s("settings.copyDiagnostics"), systemImage: "doc.on.doc")
                 }
-                .disabled(buildingDiagnostics)
+                if let diagnostics {
+                    ShareLink(item: DiagnosticsFile(text: diagnostics), preview: SharePreview("wantastic-diagnostics.txt")) {
+                        Label(s("settings.shareDiagnostics"), systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    Button {
+                        Task { await buildDiagnostics() }
+                    } label: {
+                        HStack {
+                            Label(buildingDiagnostics ? s("settings.diagnosticsPreparing") : s("settings.shareDiagnostics"),
+                                  systemImage: "square.and.arrow.up")
+                            if buildingDiagnostics { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(buildingDiagnostics)
+                }
+                Button(s("settings.resetVPN"), role: .destructive) { confirmReset = true }
             }
-            Button(s("settings.resetVPN"), role: .destructive) { confirmReset = true }
+            .settingsRow()
         } header: {
             Text(s("settings.diagnostics"))
         } footer: {
@@ -183,19 +200,29 @@ struct SettingsView: View {
 
     private var about: some View {
         Section(s("settings.about")) {
-            let info = Bundle.main.infoDictionary
-            LabeledContent(s("settings.version"),
-                           value: "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))")
-            LabeledContent(s("settings.core"), value: coreVersion)
-            if let memory, memory.ok {
-                LabeledContent(s("settings.memory"), value: s("settings.memoryValue", [
-                    "used": s.bytes(memory.physFootprint), "left": s.bytes(memory.available),
-                ]))
+            Group {
+                let info = Bundle.main.infoDictionary
+                LabeledContent(s("settings.version"),
+                               value: "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))")
+                LabeledContent(s("settings.core"), value: coreVersion)
+                if let memory, memory.ok {
+                    LabeledContent(s("settings.memory"), value: s("settings.memoryValue", [
+                        "used": s.bytes(memory.physFootprint), "left": s.bytes(memory.available),
+                    ]))
+                }
+                Button(s("settings.licenses")) {
+                    if let url = URL(string: "https://github.com/ispapp/wantasticd") { safari = IdentifiedURL(url: url) }
+                }
             }
-            Button(s("settings.licenses")) {
-                if let url = URL(string: "https://github.com/ispapp/wantasticd") { safari = IdentifiedURL(url: url) }
-            }
+            .settingsRow()
         }
+    }
+}
+
+private extension View {
+    /// A Settings row: callout text, dense padding.
+    func settingsRow() -> some View {
+        font(.callout).denseRow()
     }
 }
 

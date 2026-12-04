@@ -298,11 +298,48 @@ struct LoadableContent<Value: Sendable, Content: View>: View {
                 Button(s("common.retry")) { Task { await retry() } }
             }
         } else {
+            #if os(iOS)
+            // iOS: placeholder rows in the shape of a list (static, no
+            // shimmer), as Apple's apps show while loading; VoiceOver hears
+            // "Loading".
+            LoadingSkeleton(label: s("common.loading"))
+            #else
             ProgressView(s("common.loading"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
         }
     }
 }
+
+#if os(iOS)
+/// Redacted placeholder rows while a console screen loads.
+struct LoadingSkeleton: View {
+    let label: String
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(0..<3, id: \.self) { _ in
+                    LabeledContent("Placeholder title", value: "Value 000")
+                }
+            }
+            Section {
+                ForEach(0..<4, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Placeholder row title").font(.headline)
+                        Text("Placeholder subtitle text").font(.subheadline)
+                    }
+                }
+            }
+        }
+        .redacted(reason: .placeholder)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("loadingSkeleton")
+    }
+}
+#endif
 
 /// A write action (rename, remove, notes, alert, ping, delete account):
 /// disabled while the console is offline, with the reason as its tooltip.

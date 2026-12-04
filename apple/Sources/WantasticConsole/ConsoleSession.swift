@@ -191,6 +191,19 @@ public final class ConsoleSession {
         }
     }
 
+    #if DEBUG
+    /// UI tests only (the iOS app's `-UITestFixtures`, Debug builds): signed
+    /// in and online over a fake `PortalAPI`, with no socket, Keychain or
+    /// network. Compiled out of Release.
+    public func signInForUITests(tenantID: String, email: String) {
+        self.tenantID = tenantID
+        self.email = email
+        notice = nil
+        connection = .ready(signedIn: true)
+        phase = .signedIn
+    }
+    #endif
+
     /// Signs this console out (this account only). The Mac's tunnel is a
     /// separate sign-in and stays as it is.
     public func signOut() async {

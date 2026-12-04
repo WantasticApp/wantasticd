@@ -52,6 +52,7 @@ struct OverviewScreen: View {
                     }
                 }
             }
+            .denseList()
             .refreshable { await store.refresh() }
         }
         .navigationTitle(s("nav.overview"))
@@ -67,11 +68,11 @@ struct OverviewScreen: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading) {
-                            Text(peer.displayName).font(.headline).foregroundStyle(.primary)
-                            Text(s.ltr(peer.assignedIp)).font(.subheadline.monospaced()).foregroundStyle(.secondary)
+                            Text(peer.displayName).font(.callout.weight(.semibold)).foregroundStyle(.primary)
+                            Text(s.ltr(peer.assignedIp)).font(.footnote.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(.subheadline)
+                        PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(.footnote)
                     }
                 }
                 .accessibilityHint(s("overview.thisMacShow"))
@@ -146,6 +147,7 @@ struct DevicesScreen: View {
                         }
                 }
             }
+            .denseList()
             .refreshable { await store.refresh() }
         }
         .navigationTitle(s("nav.devices"))
@@ -203,9 +205,9 @@ struct DeviceRow: View {
     @Environment(\.consoleStrings) private var s
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(peer.displayName).font(.headline)
+                Text(peer.displayName).font(.callout.weight(.semibold))
                 if thisDevice {
                     Text(s("devices.thisMac"))
                         .font(.caption.weight(.semibold))
@@ -214,7 +216,7 @@ struct DeviceRow: View {
                         .background(.tint.opacity(0.15), in: Capsule())
                 }
             }
-            PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(.subheadline)
+            PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(.footnote)
             HStack {
                 if !peer.assignedIp.isEmpty {
                     Text(s.ltr(peer.assignedIp)).font(.caption.monospaced())
@@ -346,6 +348,7 @@ struct DeviceDetailScreen: View {
                         .needsConnection(session)
                 }
             }
+            .denseList()
             .navigationTitle(peer.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await store.refresh() }
@@ -446,12 +449,14 @@ struct AccountScreen: View {
                         deletion = AccountDeletion(account: account, session: session)
                     }
                     .needsConnection(session)
+                    .accessibilityIdentifier("openAccountDeletion")
                 } header: {
                     Text(s("ui.accountDelete.title"))
                 } footer: {
                     Text(s("ui.accountDelete.subtitle"))
                 }
             }
+            .denseList()
             .refreshable { await store.refresh() }
         }
         .navigationTitle(s("nav.account"))
@@ -474,6 +479,8 @@ struct DeleteAccountSheetIOS: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.consoleStrings) private var s
     @FocusState private var focus: Field?
+    /// Set once the sheet shows: the warning haptic before a destructive step.
+    @State private var shown = false
 
     enum Field { case email, password }
 
@@ -500,10 +507,12 @@ struct DeleteAccountSheetIOS: View {
                         .autocorrectionDisabled()
                         .focused($focus, equals: .email)
                         .accessibilityLabel(s("ui.accountDelete.typeEmail", ["email": model.email]))
+                        .accessibilityIdentifier("deletionEmail")
                     if model.showsPassword {
                         SecureField(s("ui.accountDelete.password"), text: $model.password)
                             .textContentType(.password)
                             .focused($focus, equals: .password)
+                            .accessibilityIdentifier("deletionPassword")
                     } else {
                         Text(s("accountDelete.passwordless")).font(.callout).foregroundStyle(.secondary)
                     }
@@ -532,6 +541,7 @@ struct DeleteAccountSheetIOS: View {
                     }
                     .disabled(!model.canDelete)
                     .needsConnection(model.session)
+                    .accessibilityIdentifier("confirmDeletion")
                 }
             }
             .navigationTitle(s("ui.accountDelete.title"))
@@ -539,11 +549,14 @@ struct DeleteAccountSheetIOS: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(s("ui.accountDelete.cancel")) { dismiss() }
+                        .accessibilityIdentifier("cancelDeletion")
                 }
             }
             .disabled(model.deleting)
             .interactiveDismissDisabled(model.deleting)
-            .onAppear { focus = .email }
+            .onAppear { shown = true }
+            .sensoryFeedback(.warning, trigger: shown) { _, now in now }
+            .sensoryFeedback(.error, trigger: model.error) { _, new in new != nil }
         }
     }
 }
@@ -573,6 +586,7 @@ struct BillingScreen: View {
                     }
                 }
             }
+            .denseList()
         }
         .navigationTitle(s("nav.billing"))
         .task(id: session.refreshToken) { await store.refresh() }

@@ -53,6 +53,9 @@ targets:
   Wantastic:
     type: application
     platform: macOS
+    # A shared scheme per app (the iOS one carries the UI tests); with any
+    # shared scheme Xcode no longer makes the automatic ones.
+    scheme: {}
     sources:
       - path: App
       # The privacy manifest (required-reason APIs the Go runtime calls,
@@ -192,6 +195,10 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
+    scheme:
+      testTargets:
+        - name: WantasticiOSUITests
+          parallelizable: false
     sources:
       - path: ios/App
       - path: ../docs/app-store/PrivacyInfo.xcprivacy
@@ -341,6 +348,29 @@ targets:
         Release:
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: 0003da72-c647-4d5e-943a-e38da8d7a8ec
+
+  # UI tests (ios/UITests): launch the Debug app with -UITestFixtures (a fake
+  # tunnel and console, ios/App/Support/UITestFixtures.swift) and walk every
+  # screen. Simulator only:
+  #   xcodebuild test -scheme WantasticiOS -destination 'id=<simulator>' \
+  #     -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+  WantasticiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ios/UITests
+    dependencies:
+      - target: WantasticiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wantastic.ios.uitests
+        TEST_TARGET_NAME: WantasticiOS
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        PROVISIONING_PROFILE_SPECIFIER: ""
 
 # The Mac app's direct (Developer ID) flavour is in project-direct.yml
 # (WantasticDirect.xcodeproj): it alone resolves Sparkle, so the App Store

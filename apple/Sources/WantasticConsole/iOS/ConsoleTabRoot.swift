@@ -32,6 +32,11 @@ public struct ConsoleTabRoot: View {
         .environment(\.consoleStrings, session.strings)
         .environment(\.layoutDirection, session.strings.layoutDirection)
         .environment(\.locale, session.strings.locale)
+        // The account is gone: the deletion the user confirmed went through.
+        .sensoryFeedback(.success, trigger: session.phase) { _, new in
+            if case .deleted = new { return true }
+            return false
+        }
         .task { await session.start() }
     }
 }
@@ -58,6 +63,7 @@ struct ConsoleSections: View {
             if sizeClass == .regular {
                 NavigationSplitView {
                     List(selection: $selection) { sidebarRows }
+                        .denseList()
                         .navigationTitle(s("window.title"))
                 } detail: {
                     NavigationStack(path: $path) {
@@ -68,7 +74,9 @@ struct ConsoleSections: View {
             } else {
                 NavigationStack(path: $path) {
                     List { compactRows }
+                        .denseList()
                         .navigationTitle(s("window.title"))
+                        .adaptiveTitleDisplay()
                         .navigationDestination(for: ConsoleSection.self) { section in screen(section) }
                         .navigationDestination(for: String.self) { id in DeviceDetailScreen(session: session, peerID: id) }
                         .refreshable { session.refresh() }
@@ -95,15 +103,18 @@ struct ConsoleSections: View {
 
     @ViewBuilder private var compactRows: some View {
         Section {
-            header
+            header.denseRow()
         }
         Section {
             ForEach(nativeIOSSections) { section in
                 NavigationLink(value: section) { Label(s(section.titleKey), systemImage: section.symbol) }
+                    .accessibilityIdentifier("console-" + section.rawValue)
+                    .font(.callout)
+                    .denseRow()
             }
         }
         Section(ConsoleTabText.inBrowser(s)) {
-            ForEach(browserIOSSections) { section in browserRow(section) }
+            ForEach(browserIOSSections) { section in browserRow(section).font(.callout).denseRow() }
         }
     }
 
@@ -132,14 +143,14 @@ struct ConsoleSections: View {
 
     /// The account name and devices online.
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(session.email.isEmpty ? s("window.title") : session.email)
-                .font(.headline)
+                .font(.callout.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
             if let summary = overview.summary.value {
                 Text(s("overview.devicesValue", ["online": "\(summary.peersOnline)", "total": "\(summary.peersTotal)"]))
-                    .font(.subheadline)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }

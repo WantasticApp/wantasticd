@@ -12,6 +12,10 @@ struct WantasticApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
+                .modifier(MotionEnvironment())
+                // Dynamic Type capped at the system default size, and the
+                // density metrics from the window's size (DesignScale).
+                .appDesignScale()
                 .environment(\.layoutDirection, model.strings.isRightToLeft ? .rightToLeft : .leftToRight)
                 .environment(\.locale, Locale(identifier: model.strings.language))
                 .task { await model.start() }
@@ -74,6 +78,10 @@ struct MainTabs: View {
                 .tag(AppModel.Tab.settings)
         }
         .modifier(SidebarAdaptable())
+        // Every result haptic the model asks for (connect failed, exit node
+        // chosen, a switch applied, ping all done); System Haptics off
+        // silences them.
+        .sensoryFeedback(trigger: model.haptic) { _, pulse in pulse.haptic?.sensory }
     }
 }
 

@@ -54,6 +54,8 @@ final class AppModel {
     private(set) var pingResults: [String: PingResult] = [:]
     private(set) var pinging: Set<String> = []
     var errorMessage: String?
+    /// The haptic to play next (MainTabs plays it with `.sensoryFeedback`).
+    private(set) var haptic = HapticPulse()
 
     // Console
     private(set) var console: ConsoleSession?
@@ -63,6 +65,10 @@ final class AppModel {
     @ObservationIgnored private var handoff = HandoffFlow()
     @ObservationIgnored private var scenePhaseActive = true
     @ObservationIgnored private let logger = Logger(subsystem: AppIdentity.appBundleID, category: "app")
+    #if DEBUG
+    /// UI tests (`-UITestFixtures`): a fake tunnel and console, no system state.
+    @ObservationIgnored private let fixture = UITestFixture.current
+    #endif
 
     init() {
         let language = TrayStrings.current.language
@@ -73,6 +79,18 @@ final class AppModel {
         let dir = try? TunnelConfiguration.stateDirectory()
         stateDir = dir
         controller = Self.makeController(stateDir: dir)
+        #if DEBUG
+        if let fixture {
+            declarationAccepted = true
+            stateDir = fixture.stateDir
+            controller = TunnelController(loader: fixture.loader, needsStartConfig: { false })
+        }
+        #endif
+    }
+
+    /// Plays `haptic` (once per call).
+    func play(_ haptic: Haptic) {
+        self.haptic = self.haptic.next(haptic)
     }
 
     private static func makeController(stateDir: URL?) -> TunnelController {
@@ -261,6 +279,7 @@ final class AppModel {
             logger.error("first start: \(error.localizedDescription, privacy: .public)")
             permissionDenied = controller.tunnelStatus == .invalid
             if !permissionDenied { errorMessage = strings("home.error", ["error": error.localizedDescription]) }
+            play(.error)
         }
         configured = controller.tunnelStatus != .invalid
     }
@@ -294,6 +313,7 @@ final class AppModel {
             pendingConfig = nil
         } catch {
             errorMessage = strings("home.error", ["error": error.localizedDescription])
+            play(.error)
         }
         configured = controller.tunnelStatus != .invalid
     }
@@ -308,32 +328,41 @@ final class AppModel {
     func useExit(ip: String, name: String) async {
         exitTarget = (name, ip)
         defer { exitTarget = nil }
-        await perform { _ = try await self.controller.jumpTo(ip: ip) }
+        if await perform({ _ = try await self.controller.jumpTo(ip: ip) }) { play(.lightImpact) }
     }
 
     func stopUsingExit() async {
-        await perform { _ = try await self.controller.comeBack() }
+        if await perform({ _ = try await self.controller.comeBack() }) { play(.lightImpact) }
     }
 
     func setExitOffer(_ on: Bool) async {
         offerPending = true
         defer { offerPending = false }
-        await perform { _ = try await self.controller.setExitOffer(on) }
+        let ok = await perform({ _ = try await self.controller.setExitOffer(on) }, haptic: false)
+        play(Haptics.toggle(requested: on, now: controller.status?.exitNodeState?.offering, failed: !ok))
     }
 
     func setLocalAccess(_ on: Bool) async {
         localPending = true
         defer { localPending = false }
-        await perform { _ = try await self.controller.setLocalAccess(on) }
+        let ok = await perform({ _ = try await self.controller.setLocalAccess(on) }, haptic: false)
+        play(Haptics.toggle(requested: on, now: controller.status?.localAccess, failed: !ok))
     }
 
-    private func perform(_ work: @escaping @MainActor () async throws -> Void) async {
+    /// Runs an op, then refreshes the status; false (with the error shown
+    /// and, unless `haptic` is false, the error haptic) when it failed.
+    @discardableResult
+    private func perform(_ work: @escaping @MainActor () async throws -> Void, haptic: Bool = true) async -> Bool {
+        var ok = true
         do {
             try await work()
         } catch {
             errorMessage = error.localizedDescription
+            ok = false
+            if haptic { play(.error) }
         }
         await controller.refresh()
+        return ok
     }
 
     /// One round trip to the gateway (Home's latency, every 5 s while Home
@@ -346,7 +375,7 @@ final class AppModel {
     }
 
     /// Pings one peer (count 1 from a row, 4 from the detail) or all.
-    func ping(ip: String?, count: Int) async {
+    func ping(ip: String?, count: Int, userStarted: Bool = false) async {
         let key = ip ?? "*"
         guard !pinging.contains(key) else { return }
         pinging.insert(key)
@@ -355,8 +384,11 @@ final class AppModel {
             let reply = try await controller.ping(ip: ip, count: count, intervalMs: count > 1 ? 200 : nil, timeoutMs: 1000)
             if !reply.error.isEmpty { errorMessage = reply.error }
             for r in reply.results { pingResults[r.ip] = r }
+            // Only "Ping all" (a wait the user started) ends with a haptic.
+            if ip == nil, userStarted { play(Haptics.pingAll(reply)) }
         } catch {
             errorMessage = error.localizedDescription
+            if ip == nil, userStarted { play(.error) }
         }
     }
 
@@ -451,6 +483,13 @@ final class AppModel {
     func resetVPNConfiguration() async {
         await controller.disconnectAndWait()
         controller.stopPolling()
+        #if DEBUG
+        if let fixture {
+            controller = TunnelController(loader: fixture.loader, needsStartConfig: { false })
+            await start()
+            return
+        }
+        #endif
         if let managers = try? await NETunnelProviderManager.loadAllFromPreferences() {
             for manager in managers { try? await manager.removeFromPreferences() }
         }
@@ -482,6 +521,14 @@ final class AppModel {
     func consoleSession() -> ConsoleSession {
         if let console { return console }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        #if DEBUG
+        if let fixture {
+            let session = ConsoleSession(services: fixture.consoleServices(), strings: consoleStrings, host: self)
+            session.signInForUITests(tenantID: fixture.tenantID, email: fixture.email)
+            console = session
+            return session
+        }
+        #endif
         let session = ConsoleSession(services: .live(appVersion: version), strings: consoleStrings, host: self)
         console = session
         return session

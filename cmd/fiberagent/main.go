@@ -400,7 +400,7 @@ func markClaimed(state *atomic.Pointer[onboardingState], message string) {
 	})
 }
 
-// ---- claim key helpers (mirrors cmd/wantasticd) ------------------------
+// ---- claim key helpers -------------------------------------------------
 
 func defaultClaimKeyPath() string {
 	return auth.PersistentFilePath("device-claim-key.json")
@@ -455,7 +455,7 @@ func writeClaimKeyFile(path string, keyFile *claimKeyFile) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// generateWireGuardKeyPair mirrors cmd/wantasticd's key generation so
+// generateWireGuardKeyPair uses the same key generation as other agents so
 // claim keys are interchangeable between the daemons.
 func generateWireGuardKeyPair() (string, string, error) {
 	privateBytes := make([]byte, 32)

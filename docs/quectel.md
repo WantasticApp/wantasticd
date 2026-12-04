@@ -366,24 +366,6 @@ indexes, a controller should recollect immediately before a mutation and again
 after success. The backend does not silently translate an unsupported write
 into a reported device success.
 
-## Live development
-
-Build and run a one-shot device snapshot:
-
-```sh
-make adb-test-run ADB_GOARCH=arm ADB_GOARM=7
-```
-
-Continuously rebuild, push, and rerun after relevant source changes:
-
-```sh
-make adb-live ADB_GOARCH=arm ADB_GOARM=7
-```
-
-The diagnostic emits raw modem data and the corresponding USP fields. A run is
-acceptable only when the collected message validates against the registered
-data model and exactly one cellular interface row represents the RM520N-GL.
-
 ## Live validation record
 
 The completed live validation confirmed:

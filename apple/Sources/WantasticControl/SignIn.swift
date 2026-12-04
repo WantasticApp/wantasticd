@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 // First-run sign-in, as the daemon does it on a desktop that is not signed in
-// (cmd/wantasticd main.go: loadOrCreateClaimKey, runWaitClaim): a WireGuard
+// (the device claim flow): a WireGuard
 // key pair kept in device-claim-key.json, the claim link the tray's "Log in"
 // opens and shows as a QR code, a wait for the console to approve the key
 // and the account configuration built from the claim. The waiting and the

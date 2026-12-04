@@ -11,6 +11,11 @@
 
 </div>
 
+The OLT/ONU firmware uses `cmd/fiberagent` for its agent and
+`cmd/wantastic-oltd` for the OLT helper. These are the maintained command
+entry points in this repository. Desktop installer instructions below are
+historical and do not describe the current firmware builds.
+
 ---
 
 ## What is wantasticd?

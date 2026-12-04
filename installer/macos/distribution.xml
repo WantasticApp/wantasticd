@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Wantastic for macOS. scripts/build-darwin-pkg.sh fills VERSION. -->
+<!-- Historical Wantastic for macOS package template. -->
 <installer-gui-script minSpecVersion="2">
     <title>Wantastic</title>
     <organization>app.wantastic</organization>

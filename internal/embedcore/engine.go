@@ -246,7 +246,7 @@ func (e *engine) runAccountSwitches(s *session) {
 // and starts on it. When that account cannot start, the previous one is made
 // active and started again, so a bad switch never leaves the tunnel down.
 // When neither starts no agent runs; a connect tries the active account
-// again. Mirrors switchAccount in cmd/wantasticd.
+// again. Mirrors the desktop account switching flow.
 func (e *engine) switchAccount(s *session, id string) {
 	s.build.Lock()
 	defer s.build.Unlock()

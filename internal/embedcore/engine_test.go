@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -90,11 +91,24 @@ func strs(v any) []string {
 	return out
 }
 
+// requireEmbeddedPlatform skips a test that starts the core: embedded mode
+// exists only where an app hosts the core (internal/device/embedded_other.go
+// refuses it elsewhere, e.g. on the Linux CI runner).
+func requireEmbeddedPlatform(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "darwin", "ios", "android":
+	default:
+		t.Skipf("embedded mode is not available on %s", runtime.GOOS)
+	}
+}
+
 // TestEmbeddedEngine starts the core in embedded mode on a socketpair that
 // stands in for the extension's utun, against a local WireGuard hub, and
 // checks the request API, the network settings and the packet path through
 // the fd in both directions.
 func TestEmbeddedEngine(t *testing.T) {
+	requireEmbeddedPlatform(t)
 	clientPriv, clientPub := newKey(t)
 	hubPub, hubPort, hubNet := startHub(t, clientPub)
 

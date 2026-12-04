@@ -14,6 +14,7 @@ import (
 // guard must never apply here: the embedded core sets no migration, so it
 // starts, disconnects and connects as usual with that file present.
 func TestEmbeddedIgnoresMigrationState(t *testing.T) {
+	requireEmbeddedPlatform(t)
 	clientPriv, clientPub := newKey(t)
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	tunFD, _ := socketpair(t)

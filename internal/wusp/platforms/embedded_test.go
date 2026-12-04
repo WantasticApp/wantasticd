@@ -38,8 +38,11 @@ func TestEmbeddedBackendRunsNoCommands(t *testing.T) {
 	if err != nil || msg == nil {
 		t.Fatalf("collect: %v", err)
 	}
-	// The LAN neighbour table is not read inside the app extension.
-	if v, ok := msg.Get(wusp.WUSPNeighborsPrefix + "Installed"); !ok || v.AsBool() {
+	// The LAN neighbour table is not read inside the app extension. Off macOS
+	// a KindMacOS backend takes the generic collect path, which has no
+	// neighbour section at all; it must still not report one as installed.
+	native := desktopKind(KindMacOS)
+	if v, ok := msg.Get(wusp.WUSPNeighborsPrefix + "Installed"); (native && !ok) || (ok && v.AsBool()) {
 		t.Fatalf("neighbours installed in embedded mode: %v %v", v, ok)
 	}
 	for _, f := range msg.Fields {
@@ -48,6 +51,16 @@ func TestEmbeddedBackendRunsNoCommands(t *testing.T) {
 		}
 	}
 
+	// The daemon's backend is unchanged.
+	if b := newHostBackend(KindMacOS, Options{}); b.embedded || b.statePath != defaultStatePath(KindMacOS) {
+		t.Fatalf("daemon backend: embedded=%v state %s", b.embedded, b.statePath)
+	}
+
+	// The app extension's field set is the macOS desktop collector's; the
+	// generic path a KindMacOS backend takes elsewhere is not what ships.
+	if !native {
+		return
+	}
 	// Only what the App Store data declaration lists is sent (Catalog.swift
 	// consent.collect, docs/app-store/privacy-label.md): no processor name,
 	// memory, uptime, NTP servers or per-interface traffic counters.
@@ -60,10 +73,5 @@ func TestEmbeddedBackendRunsNoCommands(t *testing.T) {
 				t.Fatalf("embedded collect sent an undeclared field: %s", f.Path)
 			}
 		}
-	}
-
-	// The daemon's backend is unchanged.
-	if b := newHostBackend(KindMacOS, Options{}); b.embedded || b.statePath != defaultStatePath(KindMacOS) {
-		t.Fatalf("daemon backend: embedded=%v state %s", b.embedded, b.statePath)
 	}
 }

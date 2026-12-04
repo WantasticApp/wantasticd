@@ -203,6 +203,7 @@ func TestClaimOps(t *testing.T) {
 // WireGuard socket is handed to it before it binds, the reopened ones after
 // network.changed included, and that the tunnel works on them.
 func TestEmbeddedProtectsSockets(t *testing.T) {
+	requireEmbeddedPlatform(t)
 	var mu sync.Mutex
 	udp := 0
 	SetProtect(func(fd int) error {

@@ -35,16 +35,24 @@ func TestFallbackBindHandsSTUNToP2PHook(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bufs := make([][]byte, 8)
+	// A receive function fills up to BatchSize datagrams and needs that many
+	// buffers, as WireGuard passes it: on Linux the bind reads a batch into
+	// its own tail slots and copies into the caller's, so a short slice drops
+	// datagrams (wireguard-go's StdNetBind contract).
+	bufs := make([][]byte, b.BatchSize())
 	for i := range bufs {
 		bufs[i] = make([]byte, 2048)
 	}
 	sizes := make([]int, len(bufs))
 	eps := make([]conn.Endpoint, len(bufs))
+	// A receive blocks until a datagram arrives; closing the bind ends a
+	// lost-datagram wait as a failure instead of hanging the test binary.
+	watchdog := time.AfterFunc(5*time.Second, func() { b.Close() })
+	defer watchdog.Stop()
 	for got["wg"]+got["consumed"] < 2 && time.Now().Before(deadline) {
 		n, err := fns[0](bufs, sizes, eps)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("receive (got %v): %v", got, err)
 		}
 		for i := 0; i < n; i++ {
 			switch {

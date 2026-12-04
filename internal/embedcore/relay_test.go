@@ -82,6 +82,7 @@ func startNetstackPeer(t *testing.T, priv [32]byte, ip string, hubPub [32]byte, 
 // TestEmbeddedEngine's ping of the hub. It also checks the diagnostics op
 // of a running core.
 func TestEmbeddedPingThroughRelay(t *testing.T) {
+	requireEmbeddedPlatform(t)
 	clientPriv, clientPub := newKey(t)
 	peerPriv, peerPub := newKey(t)
 	hubPub, hubPort := startRelayHub(t, map[[32]byte]string{clientPub: "10.99.0.2", peerPub: "10.99.0.3"})

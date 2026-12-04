@@ -10,6 +10,7 @@ import (
 // running core, and the tunnel to the hub keeps carrying traffic after the
 // core reopened its sockets for the new path.
 func TestEmbeddedNetworkChanged(t *testing.T) {
+	requireEmbeddedPlatform(t)
 	if r := call(t, `{"op":"network.changed"}`); r["ok"] != false || r["error"] != "the core is not running" {
 		t.Fatalf("network.changed while stopped = %v", r)
 	}

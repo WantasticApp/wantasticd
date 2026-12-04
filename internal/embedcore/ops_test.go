@@ -16,6 +16,7 @@ import (
 // handlers), that status carries the daemon's peer list, and the account ops
 // the main engine test does not call: accounts.add and accounts.remove.
 func TestEmbeddedOpsAndAccounts(t *testing.T) {
+	requireEmbeddedPlatform(t)
 	clientPriv, clientPub := newKey(t)
 	hubPub, hubPort, _ := startHub(t, clientPub)
 	tunFD, _ := socketpair(t)

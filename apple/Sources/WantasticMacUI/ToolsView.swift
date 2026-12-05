@@ -148,6 +148,10 @@ struct RemoteAccessCard: View {
                         }
                         WTGetHelpButton(d("common.getHelp"))
                     }
+                } else if let note = model.accountWarning(publicKey: device.publicKey, name: device.displayName,
+                                                       address: device.assignedIp, online: device.isOnline) {
+                    Label(note, systemImage: "info.circle").font(.subheadline).foregroundStyle(WTColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if check != nil && endpoints.isEmpty {
                     HStack {
                         Text(d("tools.mayBlock")).font(.subheadline).foregroundStyle(WTColor.textSecondary)
@@ -200,6 +204,11 @@ struct PingSheet: View {
             Text(fromMac ? d("ping.footerMac") : d("ping.footerHub")).font(.footnote).foregroundStyle(WTColor.textSecondary)
             if fromMac, let reason = d.reason(access) {
                 Label(reason, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(WTTint.heroWarn.text)
+            } else if fromMac, let note = model.accountWarning(publicKey: device.publicKey, name: device.displayName,
+                                                          address: device.assignedIp, online: device.isOnline) {
+                Label(note, systemImage: "info.circle").font(.subheadline).foregroundStyle(WTColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ping-account-note")
             }
             HStack {
                 Stepper("\(d("ping.packets")): \(packets)", value: $packets, in: 1...100)

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import Security
 import WantasticDevicePages
 
 /// Who and where a terminal connects to.
@@ -172,7 +173,10 @@ public final class TerminalSessionModel: Identifiable {
                 self.fingerprint = session.hostFingerprint
                 self.algorithm = session.hostAlgorithm
                 if self.credentials.savePassword, let password = self.credentials.password, !self.credentials.useKey {
-                    self.secrets.setPassword(password, deviceID: target.deviceID, user: target.user)
+                    if !self.secrets.setPassword(password, deviceID: target.deviceID, user: target.user) {
+                        // Say so: the next connection will ask again.
+                        self.feedLine(self.strings("term.saveFailed"))
+                    }
                 }
             } catch {
                 guard let self, self.session === session else { return }
@@ -320,7 +324,9 @@ public enum SSHKeyManager {
     }
 
     public static func importKey(_ text: String, into store: any SSHSecretStore) throws {
-        store.setPrivateKey(try SSHKeys.parseOpenSSHPrivateKey(text))
+        guard store.setPrivateKey(try SSHKeys.parseOpenSSHPrivateKey(text)) else {
+            throw SSHSecretSaveError(status: errSecIO)
+        }
     }
 
     public static func publicLine(_ store: any SSHSecretStore, comment: String) -> String? {

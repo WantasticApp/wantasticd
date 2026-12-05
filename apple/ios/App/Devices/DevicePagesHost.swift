@@ -26,13 +26,13 @@ extension AppModel: ConsoleDeviceHost {
         #if DEBUG
         if fixture != nil { return FixtureDeviceAPI() }
         #endif
-        return LiveDeviceAPI(connection: session.services.connection)
+        return LiveDeviceAPI(connection: session.services.connection, downloads: session.snapshotDownloads)
     }
 
     var tunnelIsUp: Bool { controller.tunnelStatus.isUp }
 
     func tunnelPeer(publicKey: String) -> DeviceTunnelPeer? {
-        guard !publicKey.isEmpty, let p = controller.status?.peers.first(where: { $0.publicKey == publicKey }) else {
+        guard !publicKey.isEmpty, let p = controller.status?.peers.first(where: { WireGuardKey.same($0.publicKey, publicKey) }) else {
             return nil
         }
         let badge = PeerBadge.of(p, lastPing: pingResults[p.assignedIP])
@@ -40,6 +40,20 @@ extension AppModel: ConsoleDeviceHost {
     }
 
     var vpnAccountName: String? { activeAccountName }
+
+    /// AccountIdentity for one console device: this iPhone's tunnel peers,
+    /// the console's list of the account's devices (does it hold this
+    /// iPhone?), then the overlay subnet. Unknown never blocks.
+    func accountMatch(publicKey: String, address: String) -> AccountMatch {
+        let mine = devicePublicKey ?? ""
+        let inConsole = console?.phase == .signedIn && !mine.isEmpty
+            && consoleDeviceIDs[WireGuardKey.canonical(mine)] != nil
+        return AccountIdentity.match(devicePublicKey: publicKey, deviceAddress: address,
+                                     tunnelPeerKeys: controller.status?.peers.map(\.publicKey) ?? [],
+                                     thisMacInConsoleAccount: inConsole,
+                                     vpnTenant: controller.accounts.first(where: \.active)?.name,
+                                     consoleTenantID: nil, thisMacAddresses: controller.status?.ips ?? [])
+    }
 
     func connectTunnel() async { await connect() }
 

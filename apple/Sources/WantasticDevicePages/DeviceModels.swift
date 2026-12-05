@@ -470,12 +470,50 @@ public struct OSUsersState: Sendable, Equatable {
     public var status: String?
     public var accounts: [OSAccount] = []
     public var sessions: [OSSession] = []
+    /// Account management switched on (`Enable`).
+    public var enabled = false
+    /// The account the agent runs as: never offered an action.
+    public var agentAccount = ""
+    /// The Operate commands the device accepts (`SupportedOperations`).
+    public var operations: [String] = []
+    public var loggedInCount = 0
+    public var reportedAdministrators = 0
 
     public var isPresent: Bool { !accounts.isEmpty || !sessions.isEmpty }
+    public var live: Bool { status == "ok" }
+
+    /// The web's `operationOffered`: a device that lists nothing is an
+    /// older agent, and every privileged command is then unavailable.
+    public func offers(_ op: String) -> Bool { operations.contains(op) }
+
+    /// Enabled administrators, counted from the rows when there are rows.
+    public var administratorCount: Int {
+        accounts.isEmpty ? reportedAdministrators : accounts.filter { $0.administrator && $0.enabled }.count
+    }
+
+    /// The web's `actionBlocked`: why an action on this account is refused
+    /// here ("disabled", "self", "system", "lastAdmin"), nil when allowed.
+    public func blocked(_ a: OSAccount, _ op: String) -> String? {
+        if !enabled { return "disabled" }
+        let agent = agentAccount.trimmingCharacters(in: .whitespaces).lowercased()
+        if !agent.isEmpty && a.name.trimmingCharacters(in: .whitespaces).lowercased() == agent { return "self" }
+        if a.accountType == "system" { return "system" }
+        let removes = ["DisableUser", "DeleteUser", "RevokeAdministrator"].contains(op)
+        if removes && a.administrator && a.enabled && administratorCount <= 1 { return "lastAdmin" }
+        return nil
+    }
+
+    /// The word deleting an account asks to be typed.
+    public static let deleteWord = "DELETE"
 
     public static func from(_ s: WUSPSnapshot) -> OSUsersState {
         let r = "Device.WUSP_OSUsers."
         var state = OSUsersState(platform: s.string(r + "Platform"), status: s.string(r + "Status"))
+        state.enabled = s.bool(r + "Enable") ?? false
+        state.agentAccount = s.string(r + "AgentAccount") ?? ""
+        state.operations = WUSPTable.list(s.string(r + "SupportedOperations"))
+        state.loggedInCount = s.int(r + "LoggedInCount") ?? 0
+        state.reportedAdministrators = s.int(r + "AdministratorCount") ?? 0
         state.accounts = s.instances(r + "User.").compactMap { i in
             let p = r + "User.\(i)."
             guard let name = s.string(p + "Name") else { return nil }

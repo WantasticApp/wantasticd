@@ -20,9 +20,56 @@ struct FixtureDeviceAPI: DeviceAPI {
     func deviceState(publicKey: String) async throws -> WUSPDeviceState? {
         try? await Task.sleep(for: .milliseconds(250))
         guard let values = Self.snapshots[publicKey] else { return nil }
+        // Settings the agent reports as writable, so the write controls show
+        // (Wi-Fi, DHCP, DNS, time, accounts and the ONU/OLT settings).
+        let writable = ["Device.WiFi.SSID.", "Device.WiFi.AccessPoint.", "Device.WiFi.Radio.", "Device.DHCPv4.Server.",
+                        "Device.DNS.", "Device.Time.", "Device.Users.", "Device.WUSP_ONU.Network.", "Device.DeviceInfo.X_"]
+        var access: [String: String] = [:]
+        for path in values.keys where writable.contains(where: path.hasPrefix) { access[path] = "readWrite" }
         return WUSPDeviceState(peerID: publicKey, lastSyncAt: Date().addingTimeInterval(-240),
-                               snapshot: WUSPSnapshot(values: values))
+                               snapshot: WUSPSnapshot(values: values, access: access))
     }
+
+    /// Canned console replies for the RouterOS workspace, backups, wireless
+    /// links and the cell tower (the shapes the hub sends).
+    func rpc(_ service: String, _ method: String, json: Data, timeout: Duration) async throws -> Data {
+        try? await Task.sleep(for: .milliseconds(200))
+        let body = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] ?? [:]
+        let reply: String
+        switch method {
+        case "GetOverview":
+            reply = #"{"success":true,"capability":{"api_ready":true,"api_port":8729,"api_tls":true,"preferred_username":"admin","last_validated":"2026-12-05T09:40:00Z"},"identity":{"identity":"home-router","version":"7.16.2 (stable)","board_name":"hAP ax³"},"system_resource":{"cpu-load":"7","uptime":"1w5d3h","free-memory":"802000000","total-memory":"1048576000","architecture-name":"arm64"},"routerboard":{"serial-number":"HER0A1B2C3","model":"C53UiG+5HPaxD2HPaxD"}}"#
+        case "ListResource":
+            let resource = body["resource"] as? Int ?? 0
+            reply = Self.routerOSTables[resource] ?? #"{"success":true,"records":[]}"#
+        case "AddResource", "UpdateResource", "DeleteResource", "ConfigureAccess":
+            reply = #"{"success":true,"capability":{"api_ready":true}}"#
+        case "ListSnapshots":
+            let snap = Data(#"[{"path":"Device.DeviceInfo.ModelName","value":"hAP ax3"},{"path":"Device.WiFi.SSID.1.SSID","value":"Home"}]"#.utf8).base64EncodedString()
+            reply = #"{"snapshots":[{"id":"s3","name":"Before RouterOS 7.16 upgrade","peer_id":"p3","protocol":"wusp","created_at":"1796380000","device_snapshot":"\#(snap)"},{"id":"s2","name":"Nightly export","peer_id":"p3","protocol":"mikrotik","created_at":"1796293600","has_backup":true,"backup_size":48213,"has_export":true,"export_size":9120},{"id":"s1","name":"First setup","peer_id":"p3","protocol":"wusp","created_at":"1795000000","device_snapshot":"\#(snap)"}]}"#
+        case "GetTenantLinks":
+            reply = #"{"links":[{"id":"l1","confidence":"confirmed","ssid":"backhaul-north","frequency_mhz":5805,"width_mhz":40,"distance":{"known":true,"meters":2350},"latency":{"known":true,"avg_us":1800,"loss_permille":4},"to_remote":{"phy_rate_bps":433000000,"has_airtime":true,"airtime_permille":310,"modulation":{"nx":8,"name":"256QAM","nss":2}},"to_local":{"phy_rate_bps":390000000,"has_airtime":true,"airtime_permille":220,"modulation":{"nx":6,"name":"64QAM","nss":2}},"local":{"peer_id":"p3","name":"home-router","managed":true,"rf":{"has_signal":true,"signal_dbm":-58,"chain_dbm":[-57,-60]},"antenna":{"has_antenna_gain":true,"antenna_gain_dbi":23,"has_antenna_height":true,"antenna_height_m":18}},"remote":{"peer_id":"p8","name":"office-5g","managed":true,"rf":{"has_signal":true,"signal_dbm":-61,"chain_dbm":[-60,-63]}}}]}"#
+        case "GetTenantCellularTower":
+            let now = Int(Date().timeIntervalSince1970)
+            let history = (0..<24).map { i -> String in
+                let t = now - (23 - i) * 3600
+                let rsrp = -96 + Int(4 * sin(Double(i) / 3))
+                let sinr = 11 + Int(3 * cos(Double(i) / 4))
+                return #"{"time":"\#(t)","rsrp":\#(rsrp),"rsrq":-10,"sinr":\#(sinr),"pci":211,"cell_id":"2A91F03"}"#
+            }.joined(separator: ",")
+            reply = #"{"tower":{"rat":"LTE","band":"B3","pci":211,"earfcn":1300,"cell_id":"2A91F03","rsrp":-88,"rsrq":-10.5,"sinr":14.2,"operator":"Telekom.de","mcc":262,"mnc":1,"carriers":[{"role":"PCC","rat":"LTE","band":"B3","earfcn":1300,"pci":211,"rsrp":-88},{"role":"SCC","rat":"NR","band":"n78","earfcn":636666,"pci":504,"rsrp":-91}],"neighbors":[{"rat":"LTE","frequency":1300,"pci":212,"rsrp":-97},{"rat":"LTE","frequency":1300,"pci":88,"rsrp":-104}],"tower_known":true,"tower_latitude":52.5235,"tower_longitude":13.4115,"tower_accuracy_m":150,"tower_source":"opencellid","device_known":true,"device_latitude":52.5200,"device_longitude":13.4050,"ta_distance_known":true,"ta_distance_m":620,"ta_plus_minus_m":78,"collected_at":"2026-12-05T10:00:00Z","history":[\#(history)]}}"#
+        default:
+            reply = #"{"success":true}"#
+        }
+        return Data(reply.utf8)
+    }
+
+    /// RouterOS tables by the hub's resource number (RouterOSResource).
+    static let routerOSTables: [Int: String] = {
+        let interfaces = #"{"success":true,"records":[{"id":"*1","fields":{"name":"ether1","type":"ether","mtu":"1500","running":"true","comment":"WAN uplink"}},{"id":"*2","fields":{"name":"ether2","type":"ether","mtu":"1500","running":"true"}},{"id":"*3","fields":{"name":"ether5","type":"ether","mtu":"1500","running":"false","disabled":"true"}},{"id":"*4","fields":{"name":"bridge","type":"bridge","mtu":"1500","running":"true"}},{"id":"*5","fields":{"name":"wifi1","type":"wifi","mtu":"1500","running":"true"}}],"observed_at":"2026-12-05T10:00:00Z"}"#
+        let addresses = #"{"success":true,"records":[{"id":"*1","fields":{"address":"192.168.88.1/24","interface":"bridge","network":"192.168.88.0"}},{"id":"*2","fields":{"address":"198.51.100.7/24","interface":"ether1","network":"198.51.100.0","dynamic":"true"}}]}"#
+        return [RouterOSResource.interfaces.rawValue: interfaces, RouterOSResource.addresses.rawValue: addresses]
+    }()
 
     func syncDeviceState(publicKey: String) async throws {
         try? await Task.sleep(for: .milliseconds(900))
@@ -218,8 +265,88 @@ struct FixtureDeviceAPI: DeviceAPI {
             "Device.WUSP_GNSS.Receiver.1.Latitude": "52.5200", "Device.WUSP_GNSS.Receiver.1.Longitude": "13.4050",
         ] { cpe[k] = v }
 
+        // A GPON OLT with 2 PON ports and 6 ONUs (the Fiber tab, OLT).
+        var olt = system("C-Data", "FD1608S-B1", "V1.6.2", uptime: 3_456_000, cpu: 23, memTotal: 524_288, memFree: 201_000)
+        for (k, v) in [
+            "Device.WUSP_OLT.Installed": "true", "Device.WUSP_OLT.Status": "ok", "Device.WUSP_OLT.Temperature": "46",
+            "Device.WUSP_OLT.TemperatureAlarmHigh": "70", "Device.WUSP_OLT.CpuPercent": "23", "Device.WUSP_OLT.AutoSave": "true",
+            "Device.WUSP_OLT.Model": "FD1608S-B1", "Device.WUSP_OLT.FirmwareVersion": "V1.6.2",
+            "Device.WUSP_OLT.SupportedOperations": "ONU.Reboot, ONU.Disable, ONU.Enable, ONU.Reset, ONU.SetDescription, ONU.Deauthorize",
+            "Device.WUSP_OLT.PONPort.1.Name": "pon1", "Device.WUSP_OLT.PONPort.1.Type": "pon", "Device.WUSP_OLT.PONPort.1.Status": "up",
+            "Device.WUSP_OLT.PONPort.2.Name": "pon2", "Device.WUSP_OLT.PONPort.2.Type": "pon", "Device.WUSP_OLT.PONPort.2.Status": "up",
+            "Device.WUSP_OLT.PONPort.3.Name": "ge1", "Device.WUSP_OLT.PONPort.3.Type": "ge", "Device.WUSP_OLT.PONPort.3.Status": "up",
+            "Device.WUSP_OLT.PONPort.3.Speed": "1000",
+            "Device.WUSP_OLT.LineProfile.1.ID": "10", "Device.WUSP_OLT.LineProfile.1.Name": "100M",
+            "Device.WUSP_OLT.LineProfile.2.ID": "20", "Device.WUSP_OLT.LineProfile.2.Name": "500M",
+        ] { olt[k] = v }
+        let onus: [(String, String, String, String, String)] = [
+            ("0/1/1", "pon1", "CDTC1A2B3C01", "online", "-21.4"), ("0/1/2", "pon1", "CDTC1A2B3C02", "online", "-24.9"),
+            ("0/1/3", "pon1", "ZTEGC0FFEE03", "offline", ""), ("0/2/1", "pon2", "HWTC7788AA01", "online", "-19.8"),
+            ("0/2/2", "pon2", "HWTC7788AA02", "online", "-27.6"), ("0/2/3", "pon2", "CDTC1A2B3C06", "online", "-22.3"),
+        ]
+        for (i, onu) in onus.enumerated() {
+            let n = i + 1
+            olt["Device.WUSP_OLT.ONU.\(n).Index"] = onu.0
+            olt["Device.WUSP_OLT.ONU.\(n).PONPort"] = onu.1
+            olt["Device.WUSP_OLT.ONU.\(n).SerialNumber"] = onu.2
+            olt["Device.WUSP_OLT.ONU.\(n).Status"] = onu.3
+            if !onu.4.isEmpty { olt["Device.WUSP_OLT.ONU.\(n).RxPower"] = onu.4 }
+            olt["Device.WUSP_OLT.ONU.\(n).LastDownCause"] = onu.3 == "offline" ? "dying-gasp" : "--"
+            olt["Device.WUSP_OLT.ProvisionedONU.\(n).OnuID"] = onu.0
+            olt["Device.WUSP_OLT.ProvisionedONU.\(n).LineID"] = n % 2 == 0 ? "20" : "10"
+            olt["Device.WUSP_OLT.ProvisionedONU.\(n).Desc"] = ["Bakery", "Clinic", "Garage", "School", "Library", "Cafe"][i]
+        }
+
+        // An ONU at a customer site (the Fiber tab, ONU, with writable Wi-Fi).
+        var onu = system("ZTE", "F670L", "V9.0.11P2N1", uptime: 604_800, cpu: 12, memTotal: 262_144, memFree: 120_000)
+        for (k, v) in [
+            "Device.WUSP_ONU.Status": "ok", "Device.WUSP_ONU.LinkStatus": "up", "Device.WUSP_ONU.RxPower": "-19.2",
+            "Device.WUSP_ONU.TxPower": "2.1", "Device.WUSP_ONU.SerialNumber": "ZTEG1234ABCD",
+            "Device.WUSP_ONU.SupportedOperations": "Reboot,FactoryRestore,Network.WLAN.KickStation",
+            "Device.WUSP_ONU.Network.Radio.1.Band": "2.4GHz", "Device.WUSP_ONU.Network.Radio.1.Enable": "true",
+            "Device.WUSP_ONU.Network.Radio.1.Channel": "6", "Device.WUSP_ONU.Network.Radio.1.Writable": "Enable,Channel",
+            "Device.WUSP_ONU.Network.Radio.1.SSIDWritable": "Name,Passphrase",
+            "Device.WUSP_ONU.Network.Radio.2.Band": "5GHz", "Device.WUSP_ONU.Network.Radio.2.Enable": "true",
+            "Device.WUSP_ONU.Network.Radio.2.Channel": "44", "Device.WUSP_ONU.Network.Radio.2.Writable": "Enable,Channel",
+            "Device.WUSP_ONU.Network.Radio.2.SSIDWritable": "Name,Passphrase",
+            "Device.WUSP_ONU.Network.SSID.1.Name": "Bakery-Guest", "Device.WUSP_ONU.Network.SSID.1.Radio": "1",
+            "Device.WUSP_ONU.Network.SSID.1.Interface": "wlan0", "Device.WUSP_ONU.Network.SSID.1.AuthMode": "WPA2PSK",
+            "Device.WUSP_ONU.Network.SSID.2.Name": "Bakery", "Device.WUSP_ONU.Network.SSID.2.Radio": "2",
+            "Device.WUSP_ONU.Network.SSID.2.Interface": "wlan1", "Device.WUSP_ONU.Network.SSID.2.AuthMode": "WPA2PSK",
+            "Device.WUSP_ONU.Network.Route.1.Destination": "10.20.0.0", "Device.WUSP_ONU.Network.Route.1.Gateway": "192.168.1.1",
+            "Device.WUSP_ONU.Network.Firewall.Rule.1.Chain": "INPUT", "Device.WUSP_ONU.Network.Firewall.Rule.1.Type": "rule",
+            "Device.WUSP_ONU.Network.Firewall.Rule.1.Raw": "-A INPUT -p tcp --dport 23 -j DROP",
+            "Device.WUSP_ONU.Network.Firewall.Rule.2.Type": "policy", "Device.WUSP_ONU.Network.Firewall.Rule.2.Raw": "-P INPUT ACCEPT",
+            "Device.WUSP_ONU.Network.WAN.1.Name": "INTERNET", "Device.WUSP_ONU.Network.WAN.1.VLANID": "35",
+        ] { onu[k] = v }
+
+        // An OpenWrt mesh gateway: EasyMesh controller and WantasticMesh root.
+        var mesh = system("GL.iNet", "GL-MT6000", "OpenWrt 23.05.4", uptime: 950_400, cpu: 9, memTotal: 1_048_576, memFree: 640_000)
+        for (k, v) in [
+            "Device.WUSP_MeshTelemetry.EasyMesh.1.Role": "controller",
+            "Device.WUSP_MeshTelemetry.EasyMesh.1.Implementation": "device.ubus",
+            "Device.WUSP_MeshTelemetry.EasyMesh.1.Writable": "true",
+            "Device.WUSP_MeshTelemetry.EasyMesh.1.SupportedOperations": "ApplyTopology,RemoveStation,RefreshTopology",
+            "Device.WUSP_MeshTelemetry.NodeNumberOfEntries": "3",
+            "Device.WUSP_MeshTelemetry.Node.1.Hostname": "mesh-gw", "Device.WUSP_MeshTelemetry.Node.1.MACAddress": "94:83:C4:00:00:01",
+            "Device.WUSP_MeshTelemetry.Node.1.HopCount": "0",
+            "Device.WUSP_MeshTelemetry.Node.2.Hostname": "upstairs", "Device.WUSP_MeshTelemetry.Node.2.MACAddress": "94:83:C4:00:00:02",
+            "Device.WUSP_MeshTelemetry.Node.2.ParentMACAddress": "94:83:C4:00:00:01", "Device.WUSP_MeshTelemetry.Node.2.HopCount": "1",
+            "Device.WUSP_MeshTelemetry.Node.3.Hostname": "garden", "Device.WUSP_MeshTelemetry.Node.3.MACAddress": "94:83:C4:00:00:03",
+            "Device.WUSP_MeshTelemetry.Node.3.ParentMACAddress": "94:83:C4:00:00:02", "Device.WUSP_MeshTelemetry.Node.3.HopCount": "2",
+            "Device.WUSP_WantasticMesh.Installed": "true", "Device.WUSP_WantasticMesh.Enable": "true",
+            "Device.WUSP_WantasticMesh.Status": "running", "Device.WUSP_WantasticMesh.Role": "root",
+            "Device.WUSP_WantasticMesh.NodeID": "mesh-gw", "Device.WUSP_WantasticMesh.NodeNumberOfEntries": "3",
+            "Device.WUSP_WantasticMesh.Node.1.ID": "mesh-gw", "Device.WUSP_WantasticMesh.Node.1.Self": "true",
+            "Device.WUSP_WantasticMesh.Node.2.ID": "upstairs", "Device.WUSP_WantasticMesh.Node.2.RTT": "1500",
+            "Device.WUSP_WantasticMesh.Node.2.Age": "5", "Device.WUSP_WantasticMesh.Node.2.ReportAge": "5",
+            "Device.WUSP_WantasticMesh.Node.3.ID": "garden", "Device.WUSP_WantasticMesh.Node.3.RTT": "4200",
+            "Device.WUSP_WantasticMesh.Node.3.Age": "8", "Device.WUSP_WantasticMesh.Node.3.ReportAge": "8",
+        ] { mesh[k] = v }
+
         return [peerKey(1): linux, peerKey(3): router, peerKey(4): linux,
-                peerKey(5): mac, peerKey(7): windows, peerKey(8): cpe]
+                peerKey(5): mac, peerKey(7): windows, peerKey(8): cpe,
+                peerKey(9): olt, peerKey(10): onu, peerKey(11): mesh]
     }()
 }
 #endif

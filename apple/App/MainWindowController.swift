@@ -52,6 +52,16 @@ final class WindowHub: NSObject, NSWindowDelegate {
         model.hooks.openTerminal = { [weak self] target, credentials in self?.openTerminal(target, credentials: credentials) }
         model.hooks.openDeviceWindow = { [weak self] id in self?.openDeviceWindow(id) }
         model.hooks.openSettings = { [weak self] tab in self?.showSettings(tab) }
+        model.hooks.ensureMainWidth = { [weak self] width in
+            guard let window = self?.main, window.contentLayoutRect.width < width else { return }
+            var frame = window.frame
+            let extra = width - window.contentLayoutRect.width
+            frame.size.width += extra
+            if let screen = window.screen?.visibleFrame, frame.maxX > screen.maxX {
+                frame.origin.x = max(screen.minX, screen.maxX - frame.width)
+            }
+            window.setFrame(frame, display: true, animate: true)
+        }
         observeTunnel()
     }
 
@@ -84,6 +94,7 @@ final class WindowHub: NSObject, NSWindowDelegate {
         window.delegate = self
         window.setContentSize(NSSize(width: 1180, height: 760))
         window.center()
+        model.mainWindowWidth = window.contentLayoutRect.width
         // Fixtures always start at the default size (screenshots).
         if !MacFixtureSwitch.isOn { window.setFrameAutosaveName("WantasticMainWindow") }
         main = window
@@ -391,6 +402,11 @@ final class WindowHub: NSObject, NSWindowDelegate {
             Task { await model.teardown() }
         }
         DispatchQueue.main.async { [weak self] in self?.updateActivationPolicy() }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === main else { return }
+        model.mainWindowWidth = window.contentLayoutRect.width
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

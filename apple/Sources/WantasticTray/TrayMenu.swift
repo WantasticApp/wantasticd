@@ -119,6 +119,9 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     /// console's Account page when it is signed in. Returns false (or is
     /// nil) when it is not, and the web console's account page opens.
     public var openAccountDeletion: (() -> Bool)?
+    /// The active account's display name from the app (the console's name
+    /// for "Account 1"); nil keeps the core's name.
+    public var activeAccountName: (() -> String?)?
     /// The web console's account page, where the account can be deleted.
     static let accountPageURL = consoleURL + "/accounts/profile"
     private let version = NSMenuItem()
@@ -756,7 +759,8 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
 
     private func applyAccounts() {
         let armed = Set(accountArmed.filter { Date().timeIntervalSince($0.value) < trayRemoveConfirm }.keys)
-        let m = deriveAccountMenu(controller.accounts, pending: accountPending, armed: armed, claimURL: claimURL, s)
+        let m = deriveAccountMenu(controller.accounts, pending: accountPending, armed: armed, claimURL: claimURL,
+                                  activeName: activeAccountName?(), s)
         accountState = m
         setTitle(accountRoot, m.header)
         // The QR goes once its account is claimed.

@@ -33,6 +33,8 @@ struct PeerRow: Identifiable, Hashable {
 struct PeersPane: View {
     @Bindable var model: MainWindowModel
     @State private var sortOrder: [KeyPathComparator<PeerRow>] = [KeyPathComparator(\PeerRow.order)]
+    @AppStorage("macPeersInspectorWidth") private var inspectorWidth: Double = Double(MacScale.inspectorMin)
+    @State private var paneWidth: CGFloat = 0
 
     var body: some View {
         let s = model.strings
@@ -67,7 +69,7 @@ struct PeersPane: View {
         }
         .frame(minWidth: MacScale.peersTableMin, maxWidth: .infinity, maxHeight: .infinity)
         if model.inspectorShown {
-            Divider()
+            PaneDivider(width: $inspectorWidth, range: MacScale.inspectorRange, trailing: true)
             Group {
                 if let key = model.selectedPeerKey, let peer = model.tunnelPeer(publicKey: key) {
                     PeerInspector(model: model, peer: peer)
@@ -75,11 +77,15 @@ struct PeersPane: View {
                     ContentUnavailableView(model.mac("peers.select"), systemImage: "sidebar.right")
                 }
             }
-            .frame(width: MacScale.inspectorMin, alignment: .top)
+            // Draggable, and never so wide that the table loses its minimum.
+            .frame(width: paneWidth > 0
+                   ? min(CGFloat(inspectorWidth), max(MacScale.inspectorRange.lowerBound, paneWidth - MacScale.peersTableMin - 1))
+                   : MacScale.inspectorMin, alignment: .top)
             .frame(maxHeight: .infinity)
             .background(MacScale.pageBackground)
         }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -121,14 +127,15 @@ struct PeersPane: View {
                                    ping: ping.map { $0.received > 0 ? $0.avgMs : .infinity } ?? .infinity,
                                    pingText: PeerList.pingText(ping, s) ?? "—", handshake: -p.lastHandshake,
                                    handshakeText: PeerList.handshakeAge(p, s), traffic: p.rxBytes + p.txBytes,
-                                   trafficText: "\(s.ltr(Self.bytes(p.rxBytes))) / \(s.ltr(Self.bytes(p.txBytes)))",
+                                   trafficText: "\(bytes(p.rxBytes)) / \(bytes(p.txBytes))",
                                    active: section.kind == .active, order: out.count, peer: p))
             }
         }
         return out.sorted(using: sortOrder)
     }
 
-    static func bytes(_ n: UInt64) -> String { Int64(n).formatted(.byteCount(style: .binary)) }
+    /// The app's one byte format (ByteText), in the app's language.
+    private func bytes(_ n: UInt64) -> String { model.consoleStrings.bytes(Int64(clamping: n)) }
 
     private var table: some View {
         let rows = self.rows
@@ -153,21 +160,22 @@ struct PeersPane: View {
             TableColumn(model.mac("peers.col.path"), value: \.pathRank) { row in
                 let badge = PeerBadge.of(row.peer, lastPing: model.pingResults[row.ip])
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(row.path).foregroundStyle(badgeTint(badge).text)
-                        if row.pingText != "—" {
-                            Text(row.pingText).monospacedDigit().foregroundStyle(WTColor.textSecondary)
-                        }
+                    // The path wraps rather than truncating ("Connecting
+                    // directly…" never becomes "Connecting di…").
+                    Text(row.path).foregroundStyle(badgeTint(badge).text)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if row.pingText != "—" {
+                        Text(row.pingText).monospacedDigit().foregroundStyle(WTColor.textSecondary).lineLimit(1)
                     }
-                    .lineLimit(1)
                     Text(row.handshakeText).font(.caption).foregroundStyle(WTColor.textSecondary).lineLimit(1)
                 }
             }
             .width(min: 96, ideal: 120)
             TableColumn(model.mac("peers.col.traffic"), value: \.traffic) { row in
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("↓ " + s(Self.bytes(row.peer.rxBytes)))
-                    Text("↑ " + s(Self.bytes(row.peer.txBytes))).foregroundStyle(WTColor.textSecondary)
+                    Text("↓ " + bytes(row.peer.rxBytes))
+                    Text("↑ " + bytes(row.peer.txBytes)).foregroundStyle(WTColor.textSecondary)
                 }
                 .font(.callout)
                 .monospacedDigit()
@@ -175,10 +183,18 @@ struct PeersPane: View {
             }
             .width(min: 90, ideal: 110)
             TableColumn(model.mac("peers.col.access")) { row in
+                let endpoints = model.endpoints(publicKey: row.publicKey)
                 HStack(spacing: 2) {
-                    ForEach(model.endpoints(publicKey: row.publicKey)) { e in
+                    ForEach(endpoints) { e in
                         RemoteButton(model: model, kind: e.kind, name: row.name, publicKey: row.publicKey,
                                      address: row.ip, port: e.port, nla: e.requiresNLA, online: true)
+                    }
+                    if endpoints.isEmpty {
+                        // Nothing detected yet: say so quietly instead of
+                        // leaving the cell blank.
+                        Text("—").foregroundStyle(WTColor.textSecondary.opacity(0.6))
+                            .help(model.mac("peers.accessNone"))
+                            .accessibilityLabel(model.mac("peers.accessNone"))
                     }
                 }
             }
@@ -284,7 +300,7 @@ struct PeerInspector: View {
                               web: web.map { d in { DeviceActions.openWeb(model: model, device: d) } },
                               winbox: device.flatMap { DeviceTabCatalog.isRouterOS($0) ? $0 : nil }
                                 .map { _ in { model.launcher.winbox(address: peer.assignedIP, user: "") } },
-                              ping: { startPing(run, count: 10) }, pinging: run.running, titles: false)
+                              ping: { startPing(run, count: 10) }, pinging: run.running)
                     .controlSize(.small)
                 LatencyCard(model: model, run: run, title: model.deviceStrings("ov.latency"), start: { startPing(run, count: 10) },
                             compact: true)
@@ -299,7 +315,7 @@ struct PeerInspector: View {
                     ValueRow(label: model.mac("peers.handshake"), value: PeerList.handshakeAge(peer, s))
                     RowDivider()
                     ValueRow(label: model.mac("peers.traffic"),
-                             value: "↓ \(PeersPane.bytes(peer.rxBytes))  ↑ \(PeersPane.bytes(peer.txBytes))")
+                             value: "↓ \(model.consoleStrings.bytes(Int64(clamping: peer.rxBytes)))  ↑ \(model.consoleStrings.bytes(Int64(clamping: peer.txBytes)))")
                 }
                 MacSection(model.mac("peers.keys")) {
                     ValueRow(label: model.mac("home.publicKey"), value: peer.publicKey, mono: true, copyable: true)

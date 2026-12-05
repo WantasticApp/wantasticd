@@ -73,21 +73,27 @@ struct LatencyChart: View {
 
     var body: some View {
         let stats = PingStats.from(samples.map(\.rtt))
-        let top = max(10, (stats.maxMs ?? 10) * 1.25)
+        // About 30 % headroom so the line and the average label never sit
+        // on the top edge.
+        let top = max(10, (stats.maxMs ?? 10) * 1.3)
         let lastX = max(expected, samples.last?.id ?? 1, 2)
         Chart {
             if let lo = stats.minMs, let hi = stats.maxMs, stats.received > 1 {
                 RectangleMark(xStart: .value("start", 1), xEnd: .value("end", lastX),
                               yStart: .value("min", lo), yEnd: .value("max", hi))
-                    .foregroundStyle(Viz.series1.opacity(0.08))
+                    .foregroundStyle(Viz.series1.opacity(0.14))
             }
             if let avg = stats.avgMs {
                 RuleMark(y: .value(strings("ping.avg"), avg))
                     .foregroundStyle(Color.secondary.opacity(0.6))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .annotation(position: .top, alignment: .leading, spacing: 2) {
+                    // At the trailing edge, inside the plot: clear of the
+                    // axis labels and the first points.
+                    .annotation(position: .top, alignment: .trailing, spacing: 2) {
                         Text("\(strings("ping.avg")) \(strings.ms(avg))")
                             .font(.caption2).foregroundStyle(.secondary)
+                            .padding(.horizontal, 3)
+                            .background(.background.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
                     }
             }
             ForEach(samples) { s in
@@ -116,7 +122,9 @@ struct LatencyChart: View {
                     }
             }
         }
-        .chartXScale(domain: 1...lastX)
+        // Half a step of padding on each side keeps the end points off the
+        // plot's edges.
+        .chartXScale(domain: 0.5...(Double(lastX) + 0.5))
         .chartYScale(domain: 0...top)
         .chartXAxis(.hidden)
         .chartYAxis {

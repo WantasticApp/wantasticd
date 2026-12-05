@@ -1,6 +1,5 @@
-#if os(macOS)
 import SwiftUI
-import WantasticConsole
+import UniformTypeIdentifiers
 import WantasticConsoleAPI
 import WantasticDevicePages
 import WantasticKit
@@ -9,34 +8,57 @@ import WantasticKit
 
 // MARK: - Data model
 
-struct DataModelTab: View {
-    let model: MainWindowModel
+public struct DataModelTab: View {
+    let d: DeviceStrings
     let page: DevicePageModel
     @State private var search = ""
     @State private var filter: DataModelBrowser.Filter = .all
     @State private var expanded: Set<String> = []
     @State private var sorted: [String]?
+    @State private var merged: (paths: [String], objects: Set<String>, model: [String: String])?
 
-    var body: some View {
-        let d = model.deviceStrings
+    public init(d: DeviceStrings, page: DevicePageModel) {
+        self.d = d
+        self.page = page
+    }
+
+    private func filterPicker(_ totals: DataModelBrowser.Totals) -> some View {
+        Picker(d("m.dm.filter"), selection: $filter) {
+            Text(d("m.dm.all", ["n": "\(totals.all)"])).tag(DataModelBrowser.Filter.all)
+            Text(d("p2.dm.live", ["n": "\(totals.live)"])).tag(DataModelBrowser.Filter.live)
+            Text(d("m.dm.writable", ["n": "\(totals.writable)"])).tag(DataModelBrowser.Filter.writable)
+            Text(d("m.dm.readOnly", ["n": "\(totals.readOnly)"])).tag(DataModelBrowser.Filter.readOnly)
+            if totals.objects > 0 {
+                Text(d("p2.dm.objects", ["n": "\(totals.objects)"])).tag(DataModelBrowser.Filter.objects)
+            }
+        }
+        .labelsHidden()
+    }
+
+    public var body: some View {
         let snapshot = page.snapshot
-        let totals = DataModelBrowser.totals(snapshot)
-        let result = DataModelBrowser.browse(snapshot, paths: sorted, search: search, filter: filter)
+        let totals = DataModelBrowser.totals(snapshot, supported: page.supportedDM)
+        let result = DataModelBrowser.browse(snapshot, paths: merged?.paths ?? sorted, search: search, filter: filter,
+                                             objects: merged?.objects ?? [], model: merged?.model ?? [:])
         let groups = result.groups
-        VStack(alignment: .leading, spacing: MacScale.sectionGap) {
-            HStack(spacing: 12) {
-                TextField(d("m.dm.search"), text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 320)
-                Picker(d("m.dm.filter"), selection: $filter) {
-                    Text(d("m.dm.all", ["n": "\(totals.all)"])).tag(DataModelBrowser.Filter.all)
-                    Text(d("m.dm.writable", ["n": "\(totals.writable)"])).tag(DataModelBrowser.Filter.writable)
-                    Text(d("m.dm.readOnly", ["n": "\(totals.readOnly)"])).tag(DataModelBrowser.Filter.readOnly)
+        VStack(alignment: .leading, spacing: DSScale.sectionGap) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    TextField(d("m.dm.search"), text: $search)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 200, maxWidth: 320)
+                    filterPicker(totals).pickerStyle(.segmented).fixedSize()
+                    Spacer()
+                    if page.loadingSupportedDM { ProgressView().controlSize(.small) }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField(d("m.dm.search"), text: $search).textFieldStyle(.roundedBorder)
+                    HStack {
+                        filterPicker(totals).pickerStyle(.menu)
+                        Spacer()
+                        if page.loadingSupportedDM { ProgressView().controlSize(.small) }
+                    }
+                }
             }
             Text(d("m.dm.note")).font(.footnote).foregroundStyle(WTColor.textSecondary)
             if result.truncated {
@@ -72,10 +94,10 @@ struct DataModelTab: View {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text(row.leaf)
                                     .font(.callout.monospaced())
-                                    .frame(minWidth: 220, alignment: .leading)
+                                    .frame(minWidth: 120, idealWidth: 220, alignment: .leading)
                                     .textSelection(.enabled)
                                     .help(row.path)
-                                Text(row.value.isEmpty ? "—" : row.value)
+                                Text(row.isObject ? d("p2.dm.object") : (row.value.isEmpty ? (row.isLive ? "—" : d("p2.dm.notReported")) : row.value))
                                     .font(.callout.monospaced())
                                     .foregroundStyle(WTColor.textSecondary)
                                     .textSelection(.enabled)
@@ -105,14 +127,18 @@ struct DataModelTab: View {
                         }
                     }
                 }
-                .wtCard(radius: MacScale.cardRadius, padding: 0)
+                .wtCard(radius: DSScale.cardRadius, padding: 0)
             }
         }
-        .task { await page.loadAccessIfNeeded() }
+        // The supported data model once (objects, values not reported),
+        // as the web's Data model tab reads it.
+        .task { await page.loadSupportedDM() }
         // Sort the paths once per snapshot, off the main actor.
-        .task(id: snapshot.count) {
+        .task(id: snapshot.count &+ page.supportedDM.count) {
             let s = snapshot
+            let entries = page.supportedDM
             sorted = await Task.detached(priority: .userInitiated) { DataModelBrowser.sortedPaths(s) }.value
+            merged = entries.isEmpty ? nil : await Task.detached(priority: .userInitiated) { DataModelBrowser.mergedPaths(s, supported: entries) }.value
         }
     }
 }
@@ -172,23 +198,68 @@ enum DevicePageModelMessage {
     }
 }
 
-struct BackupsTab: View {
-    let model: MainWindowModel
+public struct BackupsTab: View {
+    let d: DeviceStrings
     let device: Peer
     let page: DevicePageModel
     @State private var backups: BackupsModel?
     @State private var name = ""
     @State private var applying: DeviceBackup?
     @State private var deleting: DeviceBackup?
+    @State private var downloading: String?
+    @State private var downloadError: String?
+    @State private var file: DownloadedFile?
 
-    var body: some View {
-        let d = model.deviceStrings
+    public init(d: DeviceStrings, device: Peer, page: DevicePageModel) {
+        self.d = d
+        self.device = device
+        self.page = page
+    }
+
+    /// One fresh single-use ticket per click, then the file (the web's
+    /// `download`), saved where the user chooses.
+    private func download(_ b: DeviceBackup, _ artifact: SnapshotArtifact) async {
+        guard let client = page.deviceAPI.downloads, downloading == nil else { return }
+        downloading = b.id + ":" + artifact.rawValue
+        defer { downloading = nil }
+        do {
+            let got = try await client.download(id: b.id, artifact: artifact, peerID: device.id.isEmpty ? device.publicKey : device.id,
+                                                name: b.name.isEmpty ? device.displayName : b.name)
+            downloadError = nil
+            file = DownloadedFile(data: got.data, filename: got.filename)
+        } catch {
+            downloadError = DevicePageModelMessage.text(error)
+        }
+    }
+
+    @ViewBuilder
+    private func downloadButtons(_ b: DeviceBackup) -> some View {
+        if page.deviceAPI.downloads != nil {
+            if b.hasExport {
+                Button { Task { await download(b, .export) } } label: {
+                    Label(d("p2.bk.export", ["size": d.bytes(Int64(b.exportSize))]),
+                          systemImage: "arrow.down.doc")
+                }
+                .disabled(downloading != nil)
+            }
+            if b.hasBinaryBackup && b.binaryBackupSize > 0 {
+                Button { Task { await download(b, .binary) } } label: {
+                    Label(d("p2.bk.binary", ["size": d.bytes(Int64(b.binaryBackupSize))]),
+                          systemImage: "arrow.down.circle")
+                }
+                .disabled(downloading != nil)
+            }
+            if downloading?.hasPrefix(b.id + ":") == true { ProgressView().controlSize(.small) }
+        }
+    }
+
+    public var body: some View {
         let canEdit = device.viewerCanWrite
         // The web's gates: WUSP snapshots can be taken only from a device
         // with WUSP data; RouterOS backups arrive from the router's scheduler.
         let supportsWUSP = (page.data?.fieldCount ?? 0) > 0 && !page.isStale(peer: device)
         let supportsRouterOS = DeviceTabCatalog.isRouterOS(device)
-        VStack(alignment: .leading, spacing: MacScale.sectionGap) {
+        VStack(alignment: .leading, spacing: DSScale.sectionGap) {
             Text(d(supportsWUSP && supportsRouterOS ? "m.bk.about" : (supportsRouterOS ? "m.bk.aboutRouterOS" : "m.bk.aboutWUSP")))
                 .font(.subheadline).foregroundStyle(WTColor.textSecondary)
             if let backups {
@@ -202,7 +273,7 @@ struct BackupsTab: View {
                 if canEdit && supportsWUSP {
                     MacSection(d("m.bk.create")) {
                         MacRow(d("m.bk.name"), detail: d("m.bk.createHint")) {
-                            TextField(device.displayName, text: $name).textFieldStyle(.roundedBorder).frame(width: 240)
+                            TextField(device.displayName, text: $name).textFieldStyle(.roundedBorder).frame(minWidth: 120, maxWidth: 240)
                             Button(d("m.bk.createButton")) {
                                 let label = name.trimmingCharacters(in: .whitespaces).isEmpty ? device.displayName : name
                                 Task {
@@ -225,6 +296,7 @@ struct BackupsTab: View {
                         if i > 0 { RowDivider(inset: 48) }
                         MacRow(b.name.isEmpty ? d("m.bk.untitled") : b.name, detail: detail(b, d), symbol: "clock.arrow.circlepath", tint: .relay) {
                             if backups.working == b.id { ProgressView().controlSize(.small) }
+                            downloadButtons(b)
                             if canEdit {
                                 if b.canRestore {
                                     Button(d("m.bk.apply")) { applying = b }.disabled(backups.working != nil)
@@ -240,12 +312,21 @@ struct BackupsTab: View {
                 if supportsRouterOS {
                     Text(d("m.bk.routerosNote")).font(.footnote).foregroundStyle(WTColor.textSecondary)
                 }
-                if backups.rows.contains(where: { $0.hasExport || $0.hasBinaryBackup }) {
+                if let downloadError {
+                    ErrorCard(title: d("p2.bk.downloadFailed"), message: message(downloadError), retryTitle: d("m.dismiss"),
+                              helpTitle: d("common.getHelp")) { self.downloadError = nil }
+                }
+                if page.deviceAPI.downloads == nil, backups.rows.contains(where: { $0.hasExport || $0.hasBinaryBackup }) {
                     Text(d("m.bk.downloadNote")).font(.footnote).foregroundStyle(WTColor.textSecondary)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
+        }
+        .fileExporter(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } }), document: file,
+                      contentType: .data, defaultFilename: file?.filename) { _ in file = nil }
+        .onReceive(NotificationCenter.default.publisher(for: .wantasticRefresh)) { _ in
+            Task { await backups?.load() }
         }
         .task(id: device.id) {
             let m = BackupsModel(api: page.deviceAPI, device: device)
@@ -273,7 +354,6 @@ struct BackupsTab: View {
     }
 
     private func message(_ e: String) -> String {
-        let d = model.deviceStrings
         return e == "timeout" ? d("m.error.timeout") : (e == "offline" ? d("m.error.offline") : e)
     }
 
@@ -290,8 +370,8 @@ struct BackupsTab: View {
 
 // MARK: - RouterOS API
 
-struct RouterOSTab: View {
-    let model: MainWindowModel
+public struct RouterOSTab: View {
+    let d: DeviceStrings
     let device: Peer
     let page: DevicePageModel
     @State private var ros: RouterOSWorkspaceModel?
@@ -299,15 +379,23 @@ struct RouterOSTab: View {
     @State private var editor: EditorState?
     @State private var deleting: RouterOSRecord?
     @State private var showAccess = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     struct EditorState: Identifiable {
         let id = UUID()
         let record: RouterOSRecord?
     }
 
-    var body: some View {
-        let d = model.deviceStrings
-        VStack(alignment: .leading, spacing: MacScale.sectionGap) {
+    public init(d: DeviceStrings, device: Peer, page: DevicePageModel) {
+        self.d = d
+        self.device = device
+        self.page = page
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DSScale.sectionGap) {
             if let ros {
                 header(ros, d)
                 if let error = ros.error {
@@ -359,7 +447,7 @@ struct RouterOSTab: View {
         let o = ros.overview
         let r = o?.systemResource ?? [:]
         HStack(alignment: .top, spacing: 14) {
-            WTIconCircle("cylinder.split.1x2", tint: ros.accessReady ? .direct : .heroWarn, size: MacScale.cardIcon)
+            WTIconCircle("cylinder.split.1x2", tint: ros.accessReady ? .direct : .heroWarn, size: DSScale.cardIcon)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(o?.identity.identity ?? device.displayName).font(.headline)
@@ -383,11 +471,41 @@ struct RouterOSTab: View {
                 Button(d("m.ros.changeLogin")) { showAccess.toggle() }
             }
         }
-        .wtCard(radius: MacScale.cardRadius)
+        .wtCard(radius: DSScale.cardRadius)
+    }
+
+    /// A phone: the resource rail becomes a menu and the table keeps three
+    /// columns.
+    private var compact: Bool {
+        #if os(iOS)
+        return sizeClass == .compact
+        #else
+        return false
+        #endif
     }
 
     @ViewBuilder
     private func workspace(_ ros: RouterOSWorkspaceModel, _ d: DeviceStrings) -> some View {
+        if compact {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker(d("m.ros.resource." + ros.selected.key), selection: Binding(get: { ros.selected }, set: { r in
+                    selection = nil
+                    Task { await ros.choose(r) }
+                })) {
+                    ForEach(RouterOSResource.menuOrder) { r in
+                        Label(d("m.ros.resource." + r.key) + (ros.count(r).map { " (\($0))" } ?? ""), systemImage: r.symbol).tag(r)
+                    }
+                }
+                .pickerStyle(.menu)
+                resourceDetail(ros, d)
+            }
+        } else {
+            wideWorkspace(ros, d)
+        }
+    }
+
+    @ViewBuilder
+    private func wideWorkspace(_ ros: RouterOSWorkspaceModel, _ d: DeviceStrings) -> some View {
         HStack(alignment: .top, spacing: 14) {
             // Resource list (the web's left rail).
             VStack(alignment: .leading, spacing: 0) {
@@ -417,8 +535,14 @@ struct RouterOSTab: View {
             }
             .padding(6)
             .frame(width: 200)
-            .wtCard(radius: MacScale.cardRadius, padding: 0)
+            .wtCard(radius: DSScale.cardRadius, padding: 0)
 
+            resourceDetail(ros, d)
+        }
+    }
+
+    @ViewBuilder
+    private func resourceDetail(_ ros: RouterOSWorkspaceModel, _ d: DeviceStrings) -> some View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Text(d("m.ros.resource." + ros.selected.key)).font(.title3.weight(.semibold))
@@ -428,7 +552,7 @@ struct RouterOSTab: View {
                     Spacer()
                     TextField(d("m.ros.search"), text: Binding(get: { ros.search }, set: { ros.search = $0 }))
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
+                        .frame(minWidth: 90, maxWidth: 200)
                         .disabled(!ros.accessReady)
                     Button { Task { await ros.load(ros.selected) } } label: { Image(systemName: "arrow.clockwise") }
                         .help(d("header.refresh"))
@@ -457,13 +581,12 @@ struct RouterOSTab: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
     }
 
     /// The records as a table: the first eight properties, one row per
     /// record; a click selects it for the inspector below.
     private func recordsTable(_ ros: RouterOSWorkspaceModel) -> some View {
-        let columns = ros.columns
+        let columns = Array(ros.columns.prefix(compact ? 3 : 8))
         let records = ros.records
         let shown = Array(records.prefix(500))
         return VStack(alignment: .leading, spacing: 0) {
@@ -495,15 +618,15 @@ struct RouterOSTab: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         if device.viewerCanWrite && r.isAddressable {
-                            Button(model.deviceStrings("m.edit")) { editor = EditorState(record: r) }
-                            Button(model.deviceStrings("m.delete"), role: .destructive) { deleting = r }
+                            Button(d("m.edit")) { editor = EditorState(record: r) }
+                            Button(d("m.delete"), role: .destructive) { deleting = r }
                         }
                     }
                     Divider().opacity(0.5)
                 }
             }
             if records.count > shown.count {
-                Text(model.deviceStrings("m.ros.more", ["n": "\(records.count - shown.count)"]))
+                Text(d("m.ros.more", ["n": "\(records.count - shown.count)"]))
                     .font(.footnote).foregroundStyle(WTColor.textSecondary).padding(10)
             }
         }
@@ -522,13 +645,12 @@ struct RouterOSTab: View {
         }) {
             ForEach(Array(r.visibleFields.enumerated()), id: \.offset) { i, f in
                 if i > 0 { RowDivider() }
-                ValueRow(label: f.key, value: f.value.isEmpty ? "—" : f.value, mono: true, copyable: true)
+                ValueRow(label: f.key, value: f.value.isEmpty ? "—" : f.value, mono: true)
             }
         }
     }
 
     private func message(_ e: String) -> String {
-        let d = model.deviceStrings
         return e == "timeout" ? d("m.error.timeout") : (e == "offline" ? d("m.error.offline") : e)
     }
 
@@ -686,8 +808,28 @@ struct RouterOSEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .dsSheetFrame(width: 560)
         .onAppear { if rows.isEmpty { rows = RouterOSEditor.rows(for: record) } }
     }
 }
-#endif
+
+/// A downloaded backup, saved with the system's save panel.
+struct DownloadedFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let data: Data
+    let filename: String
+
+    init(data: Data, filename: String) {
+        self.data = data
+        self.filename = filename
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+        filename = configuration.file.filename ?? "backup"
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}

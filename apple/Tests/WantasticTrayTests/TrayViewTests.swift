@@ -67,8 +67,8 @@ private let fs = String(figureSpace)
         (0, fs + fs + fs + fs + "0 B"), // mantissa right-aligned in a 5-wide field
         (512, fs + fs + "512 B"), // exact bytes, no decimal
         (999, fs + fs + "999 B"),
-        (1000, fs + fs + "1.0 KB"),
-        (1500, fs + fs + "1.5 KB"),
+        (1000, fs + fs + "1.0 kB"),
+        (1500, fs + fs + "1.5 kB"),
         (1_000_000, fs + fs + "1.0 MB"),
         (1_000_000_000, fs + fs + "1.0 GB"),
         (3_500_000_000, fs + fs + "3.5 GB"),

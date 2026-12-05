@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 import Observation
 
 /// The remote-access state one console session's device pages share on
@@ -24,7 +25,7 @@ public final class DeviceToolsState {
 
     /// A device page read its snapshot: its report (or none) is known.
     public func noteReport(_ report: RemoteAccessReport?, publicKey: String) {
-        reports[publicKey] = report
+        reports[WireGuardKey.canonical(publicKey)] = report
     }
 
     public func check(publicKey: String) -> RemoteCheckResult? {
@@ -34,11 +35,11 @@ public final class DeviceToolsState {
 
     /// Agent report first, else the cached check (section 8.3).
     public func endpoints(publicKey: String) -> [RemoteEndpoint] {
-        RemoteAccessResolver.endpoints(report: reports[publicKey], check: check(publicKey: publicKey))
+        RemoteAccessResolver.endpoints(report: reports[WireGuardKey.canonical(publicKey)], check: check(publicKey: publicKey))
     }
 
     public func absences(publicKey: String) -> [RemoteAbsence] {
-        RemoteAccessResolver.absences(report: reports[publicKey], check: check(publicKey: publicKey))
+        RemoteAccessResolver.absences(report: reports[WireGuardKey.canonical(publicKey)], check: check(publicKey: publicKey))
     }
 
     /// Section 8.4: only from an opened device, only without the agent's
@@ -47,7 +48,7 @@ public final class DeviceToolsState {
     /// `force` (the user's Check again). Returns whether it ran.
     @discardableResult
     public func runCheck(publicKey: String, address: String, access: DirectAccess, force: Bool = false) async -> Bool {
-        guard RemoteAccessResolver.mayCheck(report: reports[publicKey], access: access),
+        guard RemoteAccessResolver.mayCheck(report: reports[WireGuardKey.canonical(publicKey)], access: access),
               !checking.contains(publicKey),
               force || checkCache.result(for: publicKey) == nil else { return false }
         checking.insert(publicKey)

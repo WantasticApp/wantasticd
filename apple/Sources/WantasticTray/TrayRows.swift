@@ -78,11 +78,14 @@ public struct AccountMenuState: Equatable, Sendable {
 /// ("switching…"); armed the accounts whose bin was clicked once; claimURL
 /// the link the QR shows now.
 public func deriveAccountMenu(_ list: [Account], pending: [String: String], armed: Set<String>,
-                              claimURL: String, _ s: TrayStrings = .current) -> AccountMenuState {
+                              claimURL: String, activeName: String? = nil,
+                              _ s: TrayStrings = .current) -> AccountMenuState {
     var active = "—"
     var stillPending = false
     for a in list {
-        if a.active { active = a.name }
+        // The app's display name for the active account (the console's
+        // name, never "Account 1" or the hub's "tenant-…" ID) when it has one.
+        if a.active { active = activeName.flatMap { $0.isEmpty ? nil : $0 } ?? a.name }
         if a.pending && a.claimURL == claimURL { stillPending = true }
     }
     // A long account name must not stretch the main menu.
@@ -90,7 +93,7 @@ public func deriveAccountMenu(_ list: [Account], pending: [String: String], arme
                              rows: [], claimURL: stillPending ? claimURL : "")
     guard list.count > 1 else { return m }
     for a in list {
-        var title = a.name
+        var title = a.active ? active : a.name
         if let p = pending[a.id], !p.isEmpty {
             title += " · " + p
         } else if a.pending {

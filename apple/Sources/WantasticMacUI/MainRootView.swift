@@ -13,6 +13,9 @@ import WantasticTray
 public struct MainRootView: View {
     @Bindable var model: MainWindowModel
     @State private var columns: NavigationSplitViewVisibility = .all
+    /// The sidebar was hidden because the window got too narrow for it (not
+    /// by the user): it comes back when the window is wide enough again.
+    @State private var autoHidden = false
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,13 +28,25 @@ public struct MainRootView: View {
             // A fixed minimum the labels fit in: the sidebar is either fully
             // shown or hidden, never half-collapsed.
             SidebarView(model: model)
-                .environment(\.layoutDirection, direction)
                 .navigationSplitViewColumnWidth(min: MacScale.sidebarMin, ideal: 240, max: 300)
         } detail: {
             // The real minimum of every pane (Devices: list + page).
             detail
-                .environment(\.layoutDirection, direction)
                 .frame(minWidth: MacScale.detailMin, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .modifier(DirectionIfNeeded(direction: direction, inherited: inherited))
+        // Fully shown or fully hidden: below the width that fits both the
+        // sidebar and the detail, the sidebar hides instead of clipping.
+        // The window's width from AppKit: the split view itself reports its
+        // own minimum when the window is narrower.
+        .onChange(of: model.mainWindowWidth, initial: true) { _, width in fitSidebar(width) }
+        // Shown again by the user in a window too narrow for it: widen the
+        // window rather than squeeze the sidebar.
+        .onChange(of: columns) { _, new in
+            if new != .detailOnly, model.mainWindowWidth > 0, model.mainWindowWidth < MacScale.sidebarFits {
+                autoHidden = false
+                model.hooks.ensureMainWidth(MacScale.sidebarFits)
+            }
         }
         .navigationSplitViewStyle(.balanced)
         .navigationTitle(title)
@@ -52,11 +67,31 @@ public struct MainRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .wantasticFocusSearch)) { _ in searchFocused = true }
     }
 
-    /// Arabic content reads right to left. It is set on the columns, not the
-    /// split view: the window's toolbar follows the system direction, and a
-    /// split view mirrored against it would push the toolbar into overflow.
+    /// Arabic reads right to left. AppKit mirrors the window (split view
+    /// and toolbar) through the launch's AppleLanguages (AppDelegate.main),
+    /// so the whole split view takes the same direction.
     private var direction: LayoutDirection {
         model.isRightToLeft ? .rightToLeft : .leftToRight
+    }
+
+    /// AppKit already mirrors the window (system or launch language): the
+    /// hosting view inherits that, and setting it again on top of the split
+    /// view confused the toolbar's sections.
+    private var inherited: LayoutDirection {
+        NSApp.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+    }
+
+    private func fitSidebar(_ width: CGFloat) {
+        guard width > 0 else { return }
+        if width < MacScale.sidebarFits {
+            if columns != .detailOnly {
+                autoHidden = true
+                columns = .detailOnly
+            }
+        } else if autoHidden {
+            autoHidden = false
+            columns = .all
+        }
     }
 
     private var title: String {
@@ -88,9 +123,21 @@ public struct MainRootView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) { AccountSwitcher(model: model) }
-        ToolbarItemGroup(placement: .primaryAction) {
-            VPNToggle(model: model)
-            MoreMenu(model: model)
+        VPNToolbarItem(model: model)
+        ToolbarItem(placement: .primaryAction) { MoreMenu(model: model) }
+    }
+}
+
+/// Sets the layout direction only when AppKit's differs from the app's.
+struct DirectionIfNeeded: ViewModifier {
+    let direction: LayoutDirection
+    let inherited: LayoutDirection
+
+    func body(content: Content) -> some View {
+        if direction == inherited {
+            content
+        } else {
+            content.environment(\.layoutDirection, direction)
         }
     }
 }
@@ -268,6 +315,22 @@ struct AccountSwitcher: View {
     }
 }
 
+/// The VPN switch as its own toolbar item, without the shared glass
+/// backing (on macOS 26 and later a lone small control got an undersized
+/// glass circle around it).
+struct VPNToolbarItem: ToolbarContent {
+    let model: MainWindowModel
+
+    var body: some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            ToolbarItem(placement: .primaryAction) { VPNToggle(model: model) }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .primaryAction) { VPNToggle(model: model) }
+        }
+    }
+}
+
 /// The VPN switch: the same op as the hero and the tray's Connect.
 struct VPNToggle: View {
     let model: MainWindowModel
@@ -280,7 +343,7 @@ struct VPNToggle: View {
                 Text(model.mac("toolbar.vpn")).font(.subheadline)
             }
             .toggleStyle(.switch)
-            .controlSize(.mini)
+            .controlSize(.small)
             .disabled(hero.busy || !hero.enabled || !model.isSignedIn)
             .help(hero.status)
             .accessibilityIdentifier("connectControl")

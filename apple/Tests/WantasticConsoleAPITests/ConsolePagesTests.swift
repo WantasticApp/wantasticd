@@ -114,10 +114,55 @@ final class RecordingCall: @unchecked Sendable {
     #expect(AccountDisplayName.resolve(coreName: "Account 1", console: info, thisMacInConsoleAccount: true) == "Wantastic LLC")
     #expect(AccountDisplayName.resolve(coreName: "Account 1", console: info, thisMacInConsoleAccount: false) == "Account 1")
     #expect(AccountDisplayName.resolve(coreName: "Office", console: info, thisMacInConsoleAccount: true) == "Office")
+    // The hub's generated overlay name is an ID, never shown (owner report:
+    // the switcher read "tenant-e2322aa9").
+    var generated = info
+    generated.accountName = "tenant-e2322aa9"
+    generated.fullName = "Kim Example"
+    #expect(AccountDisplayName.isGenerated("tenant-e2322aa9") && !AccountDisplayName.isHuman("tenant-e2322aa9"))
+    #expect(AccountDisplayName.resolve(coreName: "Account 1", console: generated, thisMacInConsoleAccount: true) == "Kim Example")
+    #expect(AccountDisplayName.resolve(coreName: "tenant-e2322aa9", console: nil, thisMacInConsoleAccount: false) == nil)
+    #expect(AccountDisplayName.resolve(coreName: "tenant-e2322aa9", console: generated, thisMacInConsoleAccount: true) == "Kim Example")
 }
 
 @Test func localSubnetsSkipHostRoutes() {
     var peer = Peer(id: "p", name: "r", publicKey: "k", assignedIp: "10.0.0.2")
     peer.allowedIps = ["10.0.0.2/32", "192.168.88.0/24", "fd00::2/128", "fd00:1::/64"]
     #expect(LocalSubnets.of(peer) == ["192.168.88.0/24", "fd00:1::/64"])
+}
+
+@Test func accessMatrixDecodesAndCounts() throws {
+    let json = #"{"peer_ids":["a","b","c"],"rows":[{"allowed":[false,true,false]},{"allowed":[true,false,true]},{"allowed":[false]}],"truncated":true}"#
+    let m = try JSONDecoder.console.decode(AccessMatrix.self, from: Data(json.utf8))
+    #expect(m.peerIDs == ["a", "b", "c"] && m.truncated)
+    #expect(m.allows(0, 1) && !m.allows(0, 2) && m.allows(1, 2) && !m.allows(2, 1))
+    #expect(!m.allows(1, 1))
+    #expect(m.counts.allowed == 3 && m.counts.blocked == 3)
+    let flipped = m.setting(2, 0, to: true)
+    #expect(flipped.allows(2, 0) && flipped.counts.allowed == 4)
+    // The diagonal never changes.
+    #expect(m.setting(1, 1, to: true) == m)
+    let reply = #"{"allowed":true,"added_catch_all":true,"matrix":{"peer_ids":["a","b"],"rows":[{"allowed":[false,true]},{"allowed":[false,false]}]}}"#
+    let r = try JSONDecoder.console.decode(PairAccessResult.self, from: Data(reply.utf8))
+    #expect(r.allowed && r.addedCatchAll && r.matrix?.counts.allowed == 1)
+}
+
+@Test func accountExtrasDecode() throws {
+    let rec = #"{"emails":["noc@example.com"],"max_recipients":5,"account_email":"a@example.com","can_edit":true}"#
+    let a = try JSONDecoder.console.decode(AlertRecipients.self, from: Data(rec.utf8))
+    #expect(a.emails == ["noc@example.com"] && a.maxRecipients == 5 && a.canEdit)
+    #expect(AlertRecipients.isValidEmail("noc@example.com") && !AlertRecipients.isValidEmail("noc@") && !AlertRecipients.isValidEmail("a b@c.d"))
+    let tok = #"{"id":"t","name":"Branch","token":"x","max_uses":3,"usage_count":3,"expires_at":{"seconds":"4102444800"}}"#
+    let t = try JSONDecoder.console.decode(EnrollmentToken.self, from: Data(tok.utf8))
+    #expect(t.state() == .usedUp && t.expiresAt != nil)
+    let pk = #"{"id":"k","name":"Touch ID","created_at":{"seconds":1700000000},"last_used_at":0,"synced":true}"#
+    let p = try JSONDecoder.console.decode(PasskeyInfo.self, from: Data(pk.utf8))
+    #expect(p.synced && p.lastUsedAt == nil && p.createdAt != nil)
+}
+
+@Test func pairBlockGuardFailsClosed() {
+    #expect(PairBlockGuard.verdict(nil) == .unchecked)
+    #expect(PairBlockGuard.verdict(AccessCheck(allowed: true, reason: "carve_out")) == .carveOut)
+    #expect(PairBlockGuard.verdict(AccessCheck(allowed: true, reason: "rule")) == .allowed)
+    #expect(PairBlockGuard.verdict(AccessCheck(allowed: false, reason: "default_deny")) == .allowed)
 }

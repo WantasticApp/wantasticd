@@ -160,43 +160,4 @@ public struct DeleteAccountSheet: View {
     }
 }
 
-/// Billing: plan and status only. No purchase, price, upgrade button,
-/// checkout, billing portal or link to the web billing page (guidelines
-/// 3.1.1 and 3.1.3; the section has no "Open in browser" either).
-public struct BillingView: View {
-    let session: ConsoleSession
-    @State private var store: AccountStore
-    @Environment(\.consoleStrings) private var s
-
-    public init(session: ConsoleSession) {
-        self.session = session
-        _store = State(initialValue: AccountStore(session: session))
-    }
-
-    public var body: some View {
-        LoadableContent(data: store.subscription, retry: { await store.refresh() }) { sub in
-            Form {
-                Section {
-                    StaleBanner(data: store.subscription)
-                    LabeledContent(s("billing.plan"), value: s.tier(sub.tier))
-                    if !sub.status.isEmpty {
-                        LabeledContent(s("billing.status"), value: s.subscriptionStatus(sub.status))
-                    }
-                    if let trial = sub.trialEnd, trial > Date() {
-                        LabeledContent(s("billing.trialEnds"), value: s.date(trial))
-                    }
-                    if let end = sub.currentPeriodEnd {
-                        LabeledContent(sub.cancelAtPeriodEnd ? s("billing.ends") : s("billing.renews"), value: s.date(end))
-                    }
-                } header: {
-                    Text(s("nav.billing")).accessibilityAddTraits(.isHeader)
-                }
-            }
-            .formStyle(.grouped)
-        }
-        .navigationTitle(s("nav.billing"))
-        .task(id: session.refreshToken) { await store.refresh() }
-    }
-}
-
 #endif

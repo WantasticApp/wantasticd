@@ -30,6 +30,8 @@ enum DeviceSort: String, CaseIterable, Identifiable {
 /// access on every row that reports it, and the device page beside.
 struct DevicesPane: View {
     @Bindable var model: MainWindowModel
+    @AppStorage("macDevicesListWidth") private var listWidth: Double = Double(MacScale.deviceListWidth)
+    @State private var paneWidth: CGFloat = 0
     @State private var filter: DeviceFilter = .all
     @State private var sort: DeviceSort = .status
 
@@ -41,15 +43,20 @@ struct DevicesPane: View {
                 // Both columns fill the pane top to bottom. A plain stack, not
                 // a split view: a split view kept the page wider than the
                 // window after a resize.
+                // The list's width is draggable (PaneDivider) and clamped so
+                // the page always keeps its minimum.
+                let pageMin = MacScale.detailMin - MacScale.deviceListWidth - 1
+                let fitted = min(CGFloat(listWidth), max(MacScale.deviceListRange.lowerBound, paneWidth - pageMin))
                 HStack(spacing: 0) {
                     list
-                        .frame(width: MacScale.deviceListWidth)
+                        .frame(width: paneWidth > 0 ? fitted : MacScale.deviceListWidth)
                         .frame(maxHeight: .infinity)
-                    Divider()
+                    PaneDivider(width: $listWidth, range: MacScale.deviceListRange)
                     detail
-                        .frame(minWidth: MacScale.detailMin - MacScale.deviceListWidth - 1, maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: pageMin, maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
             case .starting:
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             case .signedOut:
@@ -206,15 +213,19 @@ struct DeviceLine: View {
                         WTStatusCapsule(model.consoleStrings("devices.thisMac"), tint: .exit)
                     }
                 }
-                Text([d.ltr(device.assignedIp), system, seen ?? (device.isOnline ? model.mac("devices.online") : "")]
+                // The icon already says online; the subtitle may take two
+                // lines instead of truncating.
+                Text([d.ltr(device.assignedIp), system, seen ?? ""]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityValue(device.isOnline ? model.mac("devices.online") : model.mac("devices.offline"))
     }
 }
 

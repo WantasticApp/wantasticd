@@ -415,7 +415,7 @@ final class AppModel {
     /// The console device id of a tunnel peer, when it is in the signed-in account.
     func consoleDeviceID(publicKey: String) -> String? {
         guard console?.phase == .signedIn else { return nil }
-        return consoleDeviceIDs[publicKey]
+        return consoleDeviceIDs[WireGuardKey.canonical(publicKey)]
     }
 
     /// Home's Devices tile: the console's counts, when it is signed in; at
@@ -431,13 +431,18 @@ final class AppModel {
             homeDevices = DeviceCounts(online: summary.peersOnline, total: summary.peersTotal)
         }
         if let peers = try? await console.api.peers() {
-            consoleDeviceIDs = Dictionary(peers.map { ($0.publicKey, $0.id) }, uniquingKeysWith: { a, _ in a })
+            // Keyed by the base64 spelling: the core's peer list uses hex.
+            consoleDeviceIDs = Dictionary(peers.map { (WireGuardKey.canonical($0.publicKey), $0.id) },
+                                          uniquingKeysWith: { a, _ in a })
         }
     }
 
     /// The active account's name, when the core has listed the accounts.
     var activeAccountName: String? {
-        controller.accounts.first(where: \.active).map { $0.name.isEmpty ? $0.id : $0.name }
+        // Never the raw ID or the hub's generated "tenant-…" name.
+        controller.accounts.first(where: \.active).flatMap {
+            AccountDisplayName.resolve(coreName: $0.name, console: nil, thisMacInConsoleAccount: false)
+        }
     }
 
     // MARK: Tunnel

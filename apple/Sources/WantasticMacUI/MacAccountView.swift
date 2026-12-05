@@ -48,6 +48,9 @@ struct MacAccountView: View {
                             TwoFactorCard(model: model) { await store.refresh() }
                         }
                     }
+                    PasskeysCard(model: model)
+                    AlertRecipientsCard(model: model)
+                    OnboardingKeysCard(model: model, tenantID: account.tenantId)
                     SessionsCard(model: model)
                     SignInsCard(model: model, session: session)
                     signOutAndDelete(account)
@@ -73,7 +76,7 @@ struct MacAccountView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(name).font(.title2.bold())
                 Text(model.consoleStrings.ltr(account.email)).foregroundStyle(WTColor.textSecondary).textSelection(.enabled)
-                if !account.accountName.isEmpty && account.accountName != name {
+                if AccountDisplayName.isHuman(account.accountName) && account.accountName != name {
                     Text(account.accountName).font(.subheadline).foregroundStyle(WTColor.textSecondary)
                 }
             }
@@ -244,16 +247,34 @@ struct ProfileCard: View {
     let reload: () async -> Void
     @State private var name = ""
     @State private var phone = ""
+    @State private var company = ""
+    @State private var language = ""
     @State private var state = ActionState()
+
+    /// The console's languages (the web's language menu).
+    static let languages: [(code: String, name: String)] = [
+        ("en", "English"), ("fr", "Français"), ("es", "Español"), ("de", "Deutsch"), ("ar", "العربية"),
+        ("ru", "Русский"), ("zh", "中文"),
+    ]
 
     var body: some View {
         let m = model.mac
-        let changed = name != account.fullName || phone != account.phone
+        let changed = name != account.fullName || phone != account.phone || company != account.company
+            || language != account.preferredLanguage
         MacSection(m("account.profile")) {
             VStack(alignment: .leading, spacing: 10) {
                 LabeledField(m("account.fullName")) { TextField("", text: $name).textFieldStyle(.roundedBorder) }
                 LabeledField(m("account.phone")) {
                     TextField("", text: $phone).textFieldStyle(.roundedBorder).environment(\.layoutDirection, .leftToRight)
+                }
+                LabeledField(m("account.company")) { TextField("", text: $company).textFieldStyle(.roundedBorder) }
+                LabeledField(m("account.language")) {
+                    Picker("", selection: $language) {
+                        Text(m("account.languageUnset")).tag("")
+                        ForEach(Self.languages, id: \.code) { l in Text(l.name).tag(l.code) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
                 LabeledField(model.consoleStrings("account.email")) {
                     Text(model.consoleStrings.ltr(account.email)).foregroundStyle(WTColor.textSecondary).textSelection(.enabled)
@@ -267,7 +288,9 @@ struct ProfileCard: View {
                             await state.run(m("account.saved")) {
                                 guard let api = model.pagesAPI else { throw ConsoleError.badReply }
                                 try await api.updateProfile(fullName: name.trimmingCharacters(in: .whitespaces),
-                                                            phone: phone.trimmingCharacters(in: .whitespaces))
+                                                            phone: phone.trimmingCharacters(in: .whitespaces),
+                                                            company: company.trimmingCharacters(in: .whitespaces),
+                                                            language: language)
                             }
                             if state.error == nil { await reload() }
                         }
@@ -280,6 +303,8 @@ struct ProfileCard: View {
         .onAppear {
             name = account.fullName
             phone = account.phone
+            company = account.company
+            language = account.preferredLanguage
         }
     }
 }

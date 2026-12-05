@@ -67,6 +67,9 @@ public struct MainWindowHooks {
     public var openTerminal: (SSHTarget, SSHCredentials?) -> Void = { _, _ in }
     public var openDeviceWindow: (String) -> Void = { _ in }
     public var openSettings: (SettingsTab) -> Void = { _ in }
+    /// Widens the main window to at least this content width (the sidebar
+    /// was shown in a window too narrow for it).
+    public var ensureMainWidth: (CGFloat) -> Void = { _ in }
     public var showDeclaration: () -> Void = {}
     public var addAccountLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
     public var tunnelAccountDeleted: () async -> Void = {}
@@ -97,6 +100,9 @@ public final class MainWindowModel {
     public var search = ""
     public var peersFilter: PeerFilter = .all
     public var selectedPeerKey: String?
+    /// The main window's content width, from AppKit (the SwiftUI root can
+    /// report its own minimum instead when the window is narrower).
+    public var mainWindowWidth: CGFloat = 0
     public var selectedDeviceID: String?
     /// A device asked for (deep link, tray, search) before the list has it.
     public var requestedDeviceID: String?
@@ -268,7 +274,7 @@ public final class MainWindowModel {
 
     /// A device page read its snapshot: its report joins the rows.
     public func noteReport(_ report: RemoteAccessReport?, publicKey: String) {
-        remoteReports[publicKey] = report
+        remoteReports[WireGuardKey.canonical(publicKey)] = report
     }
 
     // MARK: Peers ⇔ devices (section 4.4)
@@ -277,12 +283,13 @@ public final class MainWindowModel {
 
     public func tunnelPeer(publicKey: String) -> PeerInfo? {
         guard !publicKey.isEmpty else { return nil }
-        return peers.first { $0.publicKey == publicKey }
+        // The core lists keys in hex, the console in base64.
+        return peers.first { WireGuardKey.same($0.publicKey, publicKey) }
     }
 
     public func consoleDevice(publicKey: String) -> Peer? {
         guard consoleSignedIn, !publicKey.isEmpty else { return nil }
-        return devices?.peers.value?.first { $0.publicKey == publicKey }
+        return devices?.peers.value?.first { WireGuardKey.same($0.publicKey, publicKey) }
     }
 
     public func consoleDevice(id: String) -> Peer? {
@@ -291,21 +298,42 @@ public final class MainWindowModel {
 
     /// Section 8.5 for one device.
     public func directAccess(publicKey: String, name: String, address: String, online: Bool) -> DirectAccess {
-        DirectAccess.evaluate(tunnelUp: controller.tunnelStatus.isUp, isPeerOfThisMac: tunnelPeer(publicKey: publicKey) != nil,
+        DirectAccess.evaluate(tunnelUp: controller.tunnelStatus.isUp,
+                              account: accountMatch(publicKey: publicKey, address: address),
                               deviceOnline: online, deviceName: name, hasAddress: !address.isEmpty,
                               vpnAccountName: activeAccountName)
+    }
+
+    /// Whether a device is in this Mac's VPN account (AccountIdentity): the
+    /// tunnel's peers, the console's own list of this account's devices, the
+    /// tenant IDs, then the overlay subnet. Unknown never blocks.
+    public func accountMatch(publicKey: String, address: String) -> AccountMatch {
+        AccountIdentity.match(devicePublicKey: publicKey, deviceAddress: address,
+                              tunnelPeerKeys: peers.map(\.publicKey),
+                              thisMacInConsoleAccount: consoleSignedIn && thisMacInConsole,
+                              vpnTenant: controller.accounts.first(where: \.active)?.name,
+                              consoleTenantID: consoleSignedIn ? consoleAccount?.tenantId : nil,
+                              thisMacAddresses: controller.status?.ips ?? [])
+    }
+
+    /// The "couldn't confirm the account" note for a tool that may run.
+    public func accountWarning(publicKey: String, name: String, address: String, online: Bool) -> String? {
+        let access = directAccess(publicKey: publicKey, name: name, address: address, online: online)
+        return deviceStrings.warning(access, account: accountMatch(publicKey: publicKey, address: address))
     }
 
     /// The remote-access endpoints known for a device (agent report, else a
     /// cached one-shot check).
     public func endpoints(publicKey: String) -> [RemoteEndpoint] {
-        RemoteAccessResolver.endpoints(report: remoteReports[publicKey], check: checkCache.result(for: publicKey))
+        RemoteAccessResolver.endpoints(report: remoteReports[WireGuardKey.canonical(publicKey)],
+                                       check: checkCache.result(for: publicKey),
+                                       scannedPorts: consoleDevice(publicKey: publicKey)?.discoveredPorts.map(\.port) ?? [])
     }
 
     /// The one-shot check (section 8.4): only from an opened device or
     /// peer, only without the agent's report, only when reachable.
     public func runCheck(publicKey: String, address: String, access: DirectAccess) async {
-        guard RemoteAccessResolver.mayCheck(report: remoteReports[publicKey], access: access) else { return }
+        guard RemoteAccessResolver.mayCheck(report: remoteReports[WireGuardKey.canonical(publicKey)], access: access) else { return }
         let result = await ReachabilityCheck.run(host: LaunchTargets.bareAddress(address))
         checkCache.store(result, for: publicKey)
         checkVersion += 1
@@ -360,13 +388,15 @@ public final class MainWindowModel {
         let resolved = AccountDisplayName.resolve(coreName: core, console: consoleSignedIn ? consoleAccount : nil,
                                                   thisMacInConsoleAccount: thisMacInConsole)
         if let resolved, !resolved.isEmpty { return resolved }
-        return controller.accounts.first(where: \.active)?.id
+        // Never the raw account ID: the switcher says "Account" instead.
+        return nil
     }
 
     /// A core account's name for menus (the active one may take the console's).
     public func accountTitle(_ account: Account) -> String {
         if account.active, let name = activeAccountName { return name }
-        return account.name.isEmpty ? account.id : account.name
+        let name = account.name.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty || AccountDisplayName.isGenerated(name) ? mac("toolbar.account") : name
     }
 
     public var isSignedIn: Bool { controller.status?.claim == nil }

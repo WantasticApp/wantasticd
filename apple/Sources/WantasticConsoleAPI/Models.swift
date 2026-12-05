@@ -440,6 +440,9 @@ public struct AccountInfo: Sendable, Equatable, Decodable {
     /// The network's own name (`account.name`), e.g. the company.
     public var accountName: String = ""
     public var phone: String = ""
+    public var company: String = ""
+    /// ISO 639-1 ("en", "ar"); empty when unset.
+    public var preferredLanguage: String = ""
 
     public init(accountId: String = "", tenantId: String = "", fullName: String = "", email: String = "",
                 tier: AccountTier = .free, twoFaMethod: String = "", peerCount: Int = 0, maxPeers: Int = 0,
@@ -460,13 +463,17 @@ public struct AccountInfo: Sendable, Equatable, Decodable {
         var id: String
         var name: String
         var tier: AccountTier
+        var company: String
+        var preferredLanguage: String
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = c.lenient(.id, "")
             name = c.lenient(.name, "")
             tier = c.lenient(.tier, AccountTier.free)
+            company = c.lenient(.company, "")
+            preferredLanguage = c.lenient(.preferredLanguage, "")
         }
-        private enum CodingKeys: String, CodingKey { case id, name, tier }
+        private enum CodingKeys: String, CodingKey { case id, name, tier, company, preferredLanguage }
     }
 
     public init(from decoder: Decoder) throws {
@@ -486,11 +493,16 @@ public struct AccountInfo: Sendable, Equatable, Decodable {
         ownEmail = c.lenient(.ownEmail, "")
         accountName = inner?.name ?? ""
         phone = c.lenient(.phone, "")
+        // As the web reads them: the account's own first, then the reply's.
+        let company: String = c.lenient(.company, "")
+        self.company = inner?.company.isEmpty == false ? inner!.company : company
+        let language: String = c.lenient(.preferredLanguage, "")
+        preferredLanguage = language.isEmpty ? (inner?.preferredLanguage ?? "") : language
     }
 
     private enum CodingKeys: String, CodingKey {
         case account, tenantId, fullName, email, twoFaMethod, createdAt, lastLogin, peerCount, maxPeers, passwordless, ownEmail
-        case phone
+        case phone, company, preferredLanguage
     }
 
     /// The email deletion asks for: the caller's own, else the account's.

@@ -1,6 +1,4 @@
-#if os(macOS)
 import SwiftUI
-import WantasticConsole
 import WantasticConsoleAPI
 import WantasticDevicePages
 import WantasticKit
@@ -194,17 +192,22 @@ struct SettingPickerRow: View {
     }
 }
 
-struct DeviceSettingsTab: View {
-    let model: MainWindowModel
+public struct DeviceSettingsTab: View {
+    let d: DeviceStrings
     let device: Peer
     let page: DevicePageModel
 
-    var body: some View {
-        let d = model.deviceStrings
+    public init(d: DeviceStrings, device: Peer, page: DevicePageModel) {
+        self.d = d
+        self.device = device
+        self.page = page
+    }
+
+    public var body: some View {
         let data = page.data ?? DeviceData()
         let s = data.settings
         let canEdit = device.viewerCanWrite
-        VStack(alignment: .leading, spacing: MacScale.sectionGap) {
+        VStack(alignment: .leading, spacing: DSScale.sectionGap) {
             WriteFeedback(page: page, d: d)
             if !canEdit {
                 Label(d("m.readOnlyShare"), systemImage: "lock").font(.subheadline).foregroundStyle(WTColor.textSecondary)
@@ -226,6 +229,10 @@ struct DeviceSettingsTab: View {
             if !s.radios.isEmpty || !s.ssids.isEmpty { WiFiSettingsCard(settings: s, page: page, d: d, canEdit: canEdit) }
             if !s.firewall.isEmpty { FirewallRulesCard(chains: s.firewall, page: page, d: d, canEdit: canEdit) }
             ForEach(s.cellular) { modem in CellularControlCardView(modem: modem, page: page, d: d, canEdit: canEdit) }
+            // The OLT's six settings cards (SettingsOlt*.svelte): the
+            // schema-driven controls, scoped to each card's part of the model.
+            if let olt = data.olt { OLTSettingsCards(olt: olt, page: page, d: d, canEdit: canEdit) }
+            if let onu = data.onu { ONUSettingsCards(onu: onu, page: page, d: d, canEdit: canEdit) }
             if data.users.isPresent || s.osUsersEnable != nil {
                 AccountsCard(users: data.users, settings: s, page: page, d: d, canEdit: canEdit)
             }
@@ -442,7 +449,7 @@ struct WiFiSettingsCard: View {
     let canEdit: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MacScale.sectionGap) {
+        VStack(alignment: .leading, spacing: DSScale.sectionGap) {
             ForEach(settings.radios) { r in
                 MacSection(r.name + (r.band.map { " · \($0)" } ?? "")) {
                     SettingToggleRow(title: d("m.wifi.radio"), detail: r.status, value: r.enabled, path: r.path("Enable"),
@@ -668,7 +675,7 @@ struct FirewallRuleSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .dsSheetFrame(width: 460)
     }
 }
 
@@ -867,87 +874,219 @@ struct AccountsCard: View {
     let page: DevicePageModel
     let d: DeviceStrings
     let canEdit: Bool
-    @State private var pending: Pending?
+    @State private var confirm: ConfirmRequest?
+    @State private var notices: [String: (String, Tone)] = [:]
+    @State private var removeHome = false
+    @State private var newName = ""
+    @State private var newFullName = ""
+    @State private var newPassword = ""
+    @State private var newAdmin = false
+    @State private var rebootDelay = "0"
+    @State private var rebootMessage = ""
 
     static let prefix = "Device.WUSP_OSUsers."
 
-    struct Pending: Identifiable {
-        let id = UUID()
-        let title: String
-        let message: String
-        let command: String
-        let inputs: [WUSPParam]
-        let destructive: Bool
+    // The web's SettingsOsUsers.svelte: every action is an Operate the
+    // device lists in SupportedOperations, refused here on the agent's own
+    // account, a system account or the last administrator; deleting an
+    // account asks for the typed word.
+    private var busy: Bool { !canEdit || !users.live }
+
+    private func run(_ key: String, _ op: String, _ inputs: [WUSPParam], ok: String) async {
+        let reply = await page.operate(Self.prefix + op + "()", inputs: inputs, key: key)
+        switch reply?.outcome {
+        case .success: notices[key] = (ok, .good)
+        case .pending: notices[key] = (d("p2.users.waiting"), .info)
+        case .failed(let m): notices[key] = (writeErrorText(m, d), .bad)
+        case nil: notices[key] = (writeErrorText(page.writeError ?? "", d), .bad)
+        }
     }
 
+    private func target(_ a: OSAccount) -> [WUSPParam] { [WUSPParam(Self.prefix + "Target", a.name)] }
+
     var body: some View {
-        MacSection(d("m.users")) {
-            if settings.osUsersEnable != nil {
-                SettingToggleRow(title: d("m.users.manage"), value: settings.osUsersEnable, path: Self.prefix + "Enable",
-                                 writable: canEdit && settings.osUsersEnableWritable, page: page, d: d)
+        MacSection(d("m.users"), accessory: {
+            if let status = users.status, !status.isEmpty {
+                ToneLabel(text: d.or("p2.users.status." + status, status), tone: status == "ok" ? .good : (status == "disabled" ? .muted : .warn))
             }
-            ForEach(users.accounts.filter { !$0.hidden }) { a in
+        }) {
+            if settings.osUsersEnable != nil {
+                SettingToggleRow(title: d("m.users.manage"), detail: d("p2.users.manageHelp"), value: settings.osUsersEnable,
+                                 path: Self.prefix + "Enable", writable: canEdit && settings.osUsersEnableWritable, page: page, d: d)
+            }
+            if !canEdit { Text(d("p2.users.readOnly")).font(.footnote).foregroundStyle(WTColor.textSecondary).padding(.horizontal, 14).padding(.bottom, 8) }
+            let accounts = users.accounts.filter { !$0.hidden && $0.accountType != "system" && $0.accountType != "service" }
+                .sorted { ($0.administrator ? 0 : 1, $0.name.lowercased()) < ($1.administrator ? 0 : 1, $1.name.lowercased()) }
+            if accounts.isEmpty {
+                Text(users.live ? d("p2.users.none") : d("p2.users.notCollected")).font(.subheadline).foregroundStyle(WTColor.textSecondary).padding(14)
+            }
+            ForEach(accounts) { a in
                 RowDivider()
                 MacRow(a.fullName.map { "\($0) (\(a.name))" } ?? a.name,
                        detail: [a.administrator ? d("m.users.admin") : nil, a.enabled ? nil : d("m.users.disabled"),
                                 a.loggedIn ? d("m.users.signedIn") : nil].compactMap { $0 }.joined(separator: " · "),
                        symbol: a.administrator ? "person.badge.key" : "person", tint: a.enabled ? .devices : .exitOff) {
                     if page.isWriting(a.name) { ProgressView().controlSize(.small) }
-                    if canEdit {
-                        Menu(d("m.users.actions")) {
-                            if a.enabled {
-                                Button(d("m.users.disable")) { ask("DisableUser", a, d("m.users.disableTitle", ["name": a.name]), destructive: true) }
-                            } else {
-                                Button(d("m.users.enable")) { ask("EnableUser", a, d("m.users.enableTitle", ["name": a.name])) }
-                            }
-                            if a.administrator {
-                                Button(d("m.users.revoke")) { ask("RevokeAdministrator", a, d("m.users.revokeTitle", ["name": a.name]), destructive: true) }
-                            } else {
-                                Button(d("m.users.grant")) { ask("GrantAdministrator", a, d("m.users.grantTitle", ["name": a.name])) }
-                            }
-                            Divider()
-                            Button(d("m.users.delete"), role: .destructive) {
-                                ask("DeleteUser", a, d("m.users.deleteTitle", ["name": a.name]), destructive: true,
-                                    extra: [WUSPParam(Self.prefix + "RemoveHomeDirectory", "false")])
-                            }
-                            Button(d("m.users.deleteHome"), role: .destructive) {
-                                ask("DeleteUser", a, d("m.users.deleteHomeTitle", ["name": a.name]), destructive: true,
-                                    extra: [WUSPParam(Self.prefix + "RemoveHomeDirectory", "true")])
-                            }
-                        }
-                        .fixedSize()
-                    }
+                    if canEdit { menu(a) }
                 }
+                if let n = notices[a.name] { ActionNotice(text: n.0, tone: n.1) }
             }
-            ForEach(users.sessions) { s in
+            if !users.sessions.isEmpty {
                 RowDivider()
-                MacRow(d("m.users.session", ["name": s.account]), detail: [s.type, s.client, s.state].compactMap { $0 }.joined(separator: " · "),
-                       symbol: "display", tint: .relay) {
-                    if canEdit {
-                        Button(d("m.users.logOff")) {
-                            pending = Pending(title: d("m.users.logOffTitle", ["name": s.account]), message: d("m.users.logOffBody"),
-                                              command: Self.prefix + "LogOffSession()",
-                                              inputs: [WUSPParam(Self.prefix + "SessionID", s.id)], destructive: true)
+                ForEach(users.sessions) { s in
+                    MacRow(d("m.users.session", ["name": s.account]), detail: [s.type, s.client, s.state].compactMap { $0 }.joined(separator: " · "),
+                           symbol: "display", tint: .relay) {
+                        if canEdit && users.offers("LogOffSession") {
+                            Button(d("m.users.logOff")) {
+                                confirm = ConfirmRequest(title: d("m.users.logOffTitle", ["name": s.account]), message: d("m.users.logOffBody"),
+                                                         action: d("m.users.logOff")) {
+                                    await run("session:" + s.id, "LogOffSession", [WUSPParam(Self.prefix + "SessionID", s.id)], ok: d("p2.users.logoffSent"))
+                                }
+                            }
+                            .disabled(busy)
                         }
                     }
+                    if let n = notices["session:" + s.id] { ActionNotice(text: n.0, tone: n.1) }
                 }
-                InlineWriteError(page: page, key: s.id, d: d)
             }
-            ForEach(users.accounts.filter { !$0.hidden }) { a in InlineWriteError(page: page, key: a.name, d: d) }
+            if canEdit && users.offers("CreateUser") { createForm }
+            if canEdit && users.offers("Reboot") { rebootForm }
         }
-        .confirmationDialog(pending?.title ?? "", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-                            presenting: pending) { p in
-            Button(d("m.continue"), role: p.destructive ? .destructive : nil) {
-                Task { await page.operate(p.command, inputs: p.inputs, key: p.inputs.first?.value ?? p.command) }
+        .confirmSheet($confirm, d: d)
+    }
+
+    private func menu(_ a: OSAccount) -> some View {
+        let blocked = { (op: String) in users.blocked(a, op) }
+        return Menu(d("m.users.actions")) {
+            if !a.enabled && users.offers("EnableUser") {
+                Button(d("m.users.enable")) {
+                    Task { await run(a.name, "EnableUser", target(a), ok: d("p2.users.enableSent")) }
+                }
+                .disabled(blocked("EnableUser") != nil)
+            } else if a.enabled && users.offers("DisableUser") {
+                Button(d("m.users.disable")) {
+                    confirm = ConfirmRequest(title: d("m.users.disableTitle", ["name": a.name]), message: d("p2.users.disableBody", ["name": a.name]),
+                                             action: d("m.users.disable")) {
+                        await run(a.name, "DisableUser", target(a), ok: d("p2.users.disableSent"))
+                    }
+                }
+                .disabled(blocked("DisableUser") != nil)
             }
-        } message: { p in
-            Text(p.message)
+            if a.administrator && users.offers("RevokeAdministrator") {
+                Button(d("m.users.revoke")) {
+                    confirm = ConfirmRequest(title: d("m.users.revokeTitle", ["name": a.name]), message: d("p2.users.revokeBody", ["name": a.name]),
+                                             action: d("m.users.revoke")) {
+                        await run(a.name, "RevokeAdministrator", target(a), ok: d("p2.users.revokeSent"))
+                    }
+                }
+                .disabled(blocked("RevokeAdministrator") != nil)
+            } else if !a.administrator && users.offers("GrantAdministrator") {
+                Button(d("m.users.grant")) {
+                    confirm = ConfirmRequest(title: d("m.users.grantTitle", ["name": a.name]), message: d("p2.users.grantBody", ["name": a.name]),
+                                             action: d("m.users.grant")) {
+                        await run(a.name, "GrantAdministrator", target(a), ok: d("p2.users.grantSent"))
+                    }
+                }
+                .disabled(blocked("GrantAdministrator") != nil)
+            }
+            if users.offers("DeleteUser") {
+                Divider()
+                Button(d("m.users.delete"), role: .destructive) { askDelete(a, home: false) }.disabled(blocked("DeleteUser") != nil)
+                Button(d("m.users.deleteHome"), role: .destructive) { askDelete(a, home: true) }.disabled(blocked("DeleteUser") != nil)
+            }
+            if let why = ["DeleteUser", "DisableUser", "GrantAdministrator"].lazy.compactMap(blocked).first {
+                Divider()
+                Text(d("p2.users.blocked." + why))
+            }
+        }
+        .fixedSize()
+        .disabled(busy)
+    }
+
+    private func askDelete(_ a: OSAccount, home: Bool) {
+        confirm = ConfirmRequest(title: d(home ? "m.users.deleteHomeTitle" : "m.users.deleteTitle", ["name": a.name]),
+                                 message: d("p2.users.deleteBody"), action: d("m.users.delete"), typed: OSUsersState.deleteWord) {
+            await run(a.name, "DeleteUser", target(a) + [WUSPParam(Self.prefix + "RemoveHomeDirectory", home ? "true" : "false")],
+                      ok: d("p2.users.deleteSent"))
         }
     }
 
-    private func ask(_ op: String, _ a: OSAccount, _ title: String, destructive: Bool = false, extra: [WUSPParam] = []) {
-        pending = Pending(title: title, message: d("m.users.body"), command: Self.prefix + op + "()",
-                          inputs: [WUSPParam(Self.prefix + "Target", a.name)] + extra, destructive: destructive)
+    private var createForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RowDivider()
+            Text(d("p2.users.create")).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.top, 6)
+            Text(d("p2.users.createHelp")).font(.footnote).foregroundStyle(WTColor.textSecondary).padding(.horizontal, 14)
+            VStack(alignment: .leading, spacing: 8) {
+                TextField(d("p2.users.name"), text: $newName).textFieldStyle(.roundedBorder).font(.body.monospaced()).autocorrectionDisabled()
+                TextField(d("p2.users.fullName"), text: $newFullName).textFieldStyle(.roundedBorder)
+                SecureField(d("p2.users.password"), text: $newPassword).textFieldStyle(.roundedBorder)
+                Text(d("p2.users.passwordHelp")).font(.caption).foregroundStyle(WTColor.textSecondary)
+                Toggle(d("p2.users.admin"), isOn: $newAdmin)
+                HStack {
+                    Spacer()
+                    Button {
+                        askCreate()
+                    } label: { Label(d("p2.users.createButton"), systemImage: "person.badge.plus") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: 420, alignment: .leading)
+            if let n = notices["create"] { ActionNotice(text: n.0, tone: n.1) }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func askCreate() {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else {
+            notices["create"] = (d("p2.users.nameRequired"), .bad)
+            return
+        }
+        let full = newFullName.trimmingCharacters(in: .whitespaces)
+        let admin = newAdmin
+        let password = newPassword
+        confirm = ConfirmRequest(title: d("p2.users.createTitle", ["name": name]), message: d("p2.users.createBody") + (admin ? "\n\n" + d("p2.users.createAdmin") : ""),
+                                 action: d("p2.users.createButton"), destructive: admin) {
+            await run("create", "CreateUser", [WUSPParam(Self.prefix + "NewName", name), WUSPParam(Self.prefix + "NewFullName", full),
+                                               WUSPParam(Self.prefix + "NewAdministrator", admin ? "true" : "false"),
+                                               WUSPParam(Self.prefix + "Password", password)], ok: d("p2.users.createSent"))
+            // The password never stays in the form once it is sent.
+            newName = ""
+            newFullName = ""
+            newPassword = ""
+            newAdmin = false
+        }
+    }
+
+    private var rebootForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RowDivider()
+            Text(d("p2.users.reboot")).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.top, 6)
+            Text(d("p2.users.rebootHelp")).font(.footnote).foregroundStyle(WTColor.textSecondary).padding(.horizontal, 14)
+            HStack {
+                Picker(d("p2.users.rebootDelay"), selection: $rebootDelay) {
+                    ForEach(["0", "60", "300", "900", "3600"], id: \.self) { v in Text(d("p2.users.delay." + v)).tag(v) }
+                }
+                .frame(maxWidth: 220)
+                TextField(d("p2.users.rebootMessage"), text: $rebootMessage).textFieldStyle(.roundedBorder)
+                Button(d("p2.users.rebootButton")) {
+                    let delay = rebootDelay
+                    let message = rebootMessage.trimmingCharacters(in: .whitespaces)
+                    confirm = ConfirmRequest(title: d("p2.users.rebootTitle"),
+                                             message: users.loggedInCount > 0 ? d("p2.users.rebootBody", ["n": "\(users.loggedInCount)"]) : d("p2.users.rebootBodyEmpty"),
+                                             action: d("p2.users.rebootButton")) {
+                        await run("reboot", "Reboot", [WUSPParam(Self.prefix + "RebootDelay", delay), WUSPParam(Self.prefix + "RebootMessage", message)],
+                                  ok: d("p2.users.rebootSent"))
+                    }
+                }
+                .disabled(busy)
+            }
+            .padding(.horizontal, 14)
+            if let n = notices["reboot"] { ActionNotice(text: n.0, tone: n.1) }
+        }
+        .padding(.bottom, 8)
     }
 }
 
@@ -993,4 +1132,3 @@ struct OperationsCard: View {
         } message: { Text(d("m.ops.resetFinalBody")) }
     }
 }
-#endif

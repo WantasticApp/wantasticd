@@ -193,7 +193,7 @@ private let settingsSnapshot = WUSPSnapshot(values: [
     #expect(!tabs.contains(.routeros))
     #expect(!DeviceTabCatalog.tabs(data, stale: false).contains(.settings))
     let none = DeviceTabCatalog.tabs(DeviceData(), stale: false, management: true, routerOS: true)
-    #expect(none == [.overview, .routeros, .backups, .information, .tools])
+    #expect(none == [.overview, .routeros, .links, .backups, .information, .tools])
 }
 
 @Test func dataModelGroupsAndFilters() {

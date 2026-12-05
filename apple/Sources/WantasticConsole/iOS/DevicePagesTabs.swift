@@ -26,8 +26,52 @@ struct DeviceTabScreen: View {
                 switch tab {
                 case .overview: OverviewTabIOS(ctx: ctx, peer: peer, data: data, stats: detail.stats.value, actions: actions)
                 case .interfaces: InterfacesTabIOS(d: d, rows: data.interfaces)
-                case .wifi: WiFiTabIOS(d: d, wifi: data.wifi)
-                case .cellular: CellularTabIOS(d: d, cellular: data.cellular)
+                case .wifi:
+                    WiFiTabIOS(d: d, wifi: data.wifi)
+                        .toolbar {
+                            if !data.wifiStations.isEmpty || !data.wifiHistory.isEmpty {
+                                ToolbarItem(placement: .primaryAction) {
+                                    NavigationLink {
+                                        // The shared per-client metrics and history (DEVICE_PARITY.md).
+                                        ScrollView {
+                                            VStack(alignment: .leading, spacing: 20) {
+                                                if !data.wifiStations.isEmpty { StationMetricsSection(stations: data.wifiStations, d: d) }
+                                                if !data.wifiHistory.isEmpty { WiFiHistorySection(rows: data.wifiHistory, d: d) }
+                                            }
+                                            .padding()
+                                        }
+                                        .navigationTitle(d("p2.sta.screen"))
+                                        .navigationBarTitleDisplayMode(.inline)
+                                    } label: {
+                                        Label(d("p2.sta.screen"), systemImage: "chart.xyaxis.line")
+                                    }
+                                }
+                            }
+                        }
+                case .cellular:
+                    CellularTabIOS(d: d, cellular: data.cellular)
+                        .toolbar {
+                            if let page {
+                                ToolbarItem(placement: .primaryAction) {
+                                    NavigationLink {
+                                        // Tower card, maps, neighbours and signal history.
+                                        ScrollView {
+                                            VStack(alignment: .leading, spacing: 20) {
+                                                if let fix = data.cellular.gnss {
+                                                    GNSSMapCard(latitude: fix.latitude, longitude: fix.longitude, source: fix.source, d: d)
+                                                }
+                                                CellularHistorySection(device: peer, page: page, d: d)
+                                            }
+                                            .padding()
+                                        }
+                                        .navigationTitle(d("p2.tower.title"))
+                                        .navigationBarTitleDisplayMode(.inline)
+                                    } label: {
+                                        Label(d("p2.tower.title"), systemImage: "antenna.radiowaves.left.and.right")
+                                    }
+                                }
+                            }
+                        }
                 case .lan: LanTabIOS(d: d, rows: data.lan)
                 case .users: UsersTabIOS(d: d, users: data.users)
                 case .firewall: FirewallTabIOS(d: d, firewall: data.firewall)
@@ -35,9 +79,27 @@ struct DeviceTabScreen: View {
                 case .dns: DNSTabIOS(d: d, dns: data.dns)
                 case .information: InformationTabIOS(ctx: ctx, detail: detail, onRemoved: onRemoved)
                 case .tools: DeviceToolsTabScreen(ctx: ctx, peer: peer, page: page, actions: actions)
-                // The management tabs are Mac-only for now
-                // (DevicePageModel.managementTabs is false on iOS).
-                case .settings, .dataModel, .backups, .routeros: EmptyView()
+                // The management tabs: the same shared pages as the Mac,
+                // in a scrolling iOS layout.
+                case .settings, .dataModel, .backups, .routeros, .fiber, .links, .easyMesh, .wantasticMesh:
+                    if let page {
+                        ScrollView {
+                            ManagementTabContent(tab: tab, d: d, device: peer, page: page)
+                                .padding()
+                        }
+                        .refreshable {
+                            // Snapshot tabs re-sync the device; the RouterOS,
+                            // links and backups pages re-read their own data.
+                            switch tab {
+                            case .routeros, .links, .backups:
+                                NotificationCenter.default.post(name: Notification.Name("app.wantastic.refresh"), object: nil)
+                            default:
+                                await page.refresh()
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                    }
                 }
             } else {
                 ProgressView()
@@ -760,6 +822,28 @@ struct InformationTabIOS: View {
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(s("nav.opensInBrowser"))
             }
+        }
+    }
+}
+
+/// The shared management pages, by tab (iOS pushes each one).
+struct ManagementTabContent: View {
+    let tab: DeviceTab
+    let d: DeviceStrings
+    let device: Peer
+    let page: DevicePageModel
+
+    var body: some View {
+        switch tab {
+        case .settings: DeviceSettingsTab(d: d, device: device, page: page)
+        case .dataModel: DataModelTab(d: d, page: page)
+        case .backups: BackupsTab(d: d, device: device, page: page)
+        case .routeros: RouterOSTab(d: d, device: device, page: page)
+        case .fiber: FiberTab(d: d, device: device, page: page)
+        case .links: LinksTab(d: d, device: device, page: page)
+        case .easyMesh: EasyMeshTab(d: d, device: device, page: page)
+        case .wantasticMesh: WantasticMeshTab(d: d, device: device, page: page)
+        default: EmptyView()
         }
     }
 }

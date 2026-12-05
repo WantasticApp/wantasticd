@@ -215,12 +215,13 @@ let mantissaWidth = 5
 /// the menu width.
 let maxHeaderName = 24
 
-/// Formats byte counters in decimal units.
+/// Formats byte counters in decimal units with the app's unit spelling
+/// ("kB", as ByteText in the main window), padded so the menu's columns hold.
 public func trayBytes(_ n: UInt64) -> String {
     let unit = 1000.0
     if n < 1000 { return padLeft(String(n), mantissaWidth) + " B" }
     var value = Double(n) / unit
-    let suffixes = ["KB", "MB", "GB", "TB", "PB", "EB"]
+    let suffixes = ["kB", "MB", "GB", "TB", "PB", "EB"]
     var i = 0
     while value >= 999.95 && i < suffixes.count - 1 {
         value /= unit

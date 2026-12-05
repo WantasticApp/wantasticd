@@ -39,9 +39,6 @@ struct ConsoleDashboardList: View {
                     open(section)
                 } label: {
                     WTIconRow(s(section.titleKey), symbol: section.symbol, tint: Self.tint(section)) {
-                        if section == .billing, let plan = plan(summary?.subscription) {
-                            Text(plan).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary).lineLimit(1)
-                        }
                         Image(systemName: "chevron.forward")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.tertiary)
@@ -67,7 +64,6 @@ struct ConsoleDashboardList: View {
         case .overview: return .exit
         case .devices: return .devices
         case .account: return .relay
-        case .billing: return .exitOff
         case .topology: return .relay
         case .exitNodes: return .exit
         case .localAccess: return .direct

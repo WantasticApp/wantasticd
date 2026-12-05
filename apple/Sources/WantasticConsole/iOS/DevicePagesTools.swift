@@ -91,6 +91,8 @@ struct RemoteAccessSections: View {
                     Button(d("tools.connect")) { Task { await ctx.host.connectTunnel() } }
                 }
                 WTGetHelpButton(d("common.getHelp"))
+            } else if let note = ctx.accountWarning(peer) {
+                DeviceNotice(symbol: "info.circle", tint: .exitOff, text: note)
             } else if check != nil && endpoints.isEmpty {
                 DeviceNotice(symbol: "exclamationmark.circle", tint: .heroWarn, text: d("tools.mayBlock"))
                 WTGetHelpButton(d("common.getHelp"))
@@ -163,6 +165,10 @@ struct PingScreen: View {
                         Button(d("tools.connect")) { Task { await ctx.host.connectTunnel() } }
                     }
                     WTGetHelpButton(d("common.getHelp"))
+                }
+            } else if fromHere, let note = ctx.accountWarning(peer) {
+                Section {
+                    DeviceNotice(symbol: "info.circle", tint: .exitOff, text: note)
                 }
             }
             Section {

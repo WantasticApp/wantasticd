@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 #if canImport(Network)
 import Network
 #endif
@@ -110,7 +111,9 @@ public struct RemoteCheckResult: Sendable, Equatable {
 
 /// A service the UI offers: what to open, and where it came from.
 public struct RemoteEndpoint: Sendable, Equatable, Identifiable {
-    public enum Source: Sendable, Equatable { case agent, check }
+    /// agent: the device's own report; check: this Mac's one-shot check;
+    /// scan: the console's port scan (a fallback before either exists).
+    public enum Source: Sendable, Equatable { case agent, check, scan }
     public var id: RemoteKind { kind }
     public var kind: RemoteKind
     public var port: Int
@@ -141,7 +144,8 @@ public enum RemoteAbsence: Sendable, Equatable {
 public enum RemoteAccessResolver {
     /// The agent's report wins; without one, the check's open ports; else
     /// nothing. One endpoint per kind, in ssh, vnc, rdp order.
-    public static func endpoints(report: RemoteAccessReport?, check: RemoteCheckResult?) -> [RemoteEndpoint] {
+    public static func endpoints(report: RemoteAccessReport?, check: RemoteCheckResult?,
+                                 scannedPorts: [Int] = []) -> [RemoteEndpoint] {
         if let report {
             var out: [RemoteEndpoint] = []
             for kind in RemoteKind.allCases {
@@ -151,7 +155,11 @@ public enum RemoteAccessResolver {
             }
             return out
         }
-        guard let check else { return [] }
+        guard let check else {
+            // The console's port scan found the well-known port open.
+            return RemoteKind.allCases.filter { scannedPorts.contains($0.defaultPort) }
+                .map { RemoteEndpoint(kind: $0, port: $0.defaultPort, source: .scan) }
+        }
         return RemoteKind.allCases.filter { check.open.contains($0) }
             .map { RemoteEndpoint(kind: $0, port: $0.defaultPort, source: .check) }
     }
@@ -184,24 +192,111 @@ public enum RemoteAccessResolver {
     }
 }
 
+/// Whether a console device and this Mac's VPN are in the same account.
+public enum AccountMatch: Sendable, Equatable {
+    /// Proven: the device is a peer of this tunnel, the console account lists
+    /// this Mac, the tenant IDs agree, or the device sits in this Mac's
+    /// overlay subnet.
+    case same
+    /// Proven different (no input proves it today; kept for a hub-provided
+    /// tenant ID on both sides).
+    case different
+    /// Nothing proves either way. Tools stay available with a warning.
+    case unknown
+}
+
+/// Matches a console device to this Mac's VPN account. The core and the
+/// console name things differently: the core's peer list spells keys in hex
+/// and holds only the hub and the peers it has punched (a subset of the
+/// account), the console spells keys in base64, and the hub names an
+/// account's overlay "tenant-" plus the first 8 characters of its tenant ID.
+/// Anything that fails to prove "same" is unknown: a warning, never a block.
+public enum AccountIdentity {
+    /// "e2322aa9" from the hub's overlay account name "tenant-e2322aa9".
+    public static func overlayTenantPrefix(_ name: String?) -> String? {
+        guard let name else { return nil }
+        let t = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard t.hasPrefix("tenant-") else { return nil }
+        let rest = t.dropFirst(7)
+        guard rest.count >= 6, rest.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
+        return String(rest)
+    }
+
+    /// True for the hub's generated overlay name ("tenant-e2322aa9"): an ID,
+    /// never something to show a person.
+    public static func isGeneratedName(_ name: String?) -> Bool { overlayTenantPrefix(name) != nil }
+
+    public static func match(devicePublicKey: String, deviceAddress: String, tunnelPeerKeys: [String],
+                             thisMacInConsoleAccount: Bool, vpnTenant: String?, consoleTenantID: String?,
+                             thisMacAddresses: [String]) -> AccountMatch {
+        if !devicePublicKey.isEmpty, tunnelPeerKeys.contains(where: { WireGuardKey.same($0, devicePublicKey) }) {
+            return .same
+        }
+        if thisMacInConsoleAccount { return .same }
+        // A matching tenant prefix proves the same account. A mismatch is
+        // not treated as proof of another account: where the core's account
+        // gets a "tenant-…" name is not confirmed, and an unsure match must
+        // never block (it falls through to the subnet, then unknown).
+        if let prefix = overlayTenantPrefix(vpnTenant), let tenant = consoleTenantID?.lowercased(), !tenant.isEmpty,
+           tenant.hasPrefix(prefix) {
+            return .same
+        }
+        if inOverlaySubnet(deviceAddress, of: thisMacAddresses) { return .same }
+        return .unknown
+    }
+
+    /// The device's VPN address lies in one of this Mac's overlay subnets
+    /// (the address's own prefix when it has one between /8 and /30, else
+    /// the overlay's /24).
+    public static func inOverlaySubnet(_ address: String, of mine: [String]) -> Bool {
+        guard let device = ipv4(bare(address)) else { return false }
+        for cidr in mine {
+            let parts = cidr.split(separator: "/", maxSplits: 1)
+            guard let own = ipv4(String(parts.first ?? "")) else { continue }
+            var bits = parts.count == 2 ? Int(parts[1]) ?? 32 : 32
+            if bits < 8 || bits > 30 { bits = 24 }
+            let mask: UInt32 = bits == 0 ? 0 : ~UInt32(0) << UInt32(32 - bits)
+            if own & mask == device & mask && own != device { return true }
+        }
+        return false
+    }
+
+    private static func bare(_ s: String) -> String {
+        String(s.split(separator: "/").first ?? "")
+    }
+
+    private static func ipv4(_ s: String) -> UInt32? {
+        let parts = s.split(separator: ".")
+        guard parts.count == 4 else { return nil }
+        var v: UInt32 = 0
+        for p in parts {
+            guard let n = UInt32(p), n <= 255 else { return nil }
+            v = v << 8 | n
+        }
+        return v
+    }
+}
+
 /// Section 8.5: can this Mac reach the device directly?
 public enum DirectAccess: Sendable, Equatable {
     case ok
     /// The tunnel is not connected.
     case tunnelDown
-    /// The device is not a peer of this Mac's tunnel (another account than
-    /// this Mac's VPN, named when known).
+    /// The device is proven to be in another account than this Mac's VPN
+    /// (named when known).
     case otherAccount(String?)
     /// The device is offline.
     case offline(String)
     /// No VPN address is known for it.
     case noAddress
 
-    public static func evaluate(tunnelUp: Bool, isPeerOfThisMac: Bool, deviceOnline: Bool, deviceName: String,
+    /// An unknown account match is `.ok`: the tools stay available and the
+    /// screen may warn (AccountMatch.unknown), never block.
+    public static func evaluate(tunnelUp: Bool, account: AccountMatch, deviceOnline: Bool, deviceName: String,
                                 hasAddress: Bool, vpnAccountName: String?) -> DirectAccess {
         if !tunnelUp { return .tunnelDown }
         if !hasAddress { return .noAddress }
-        if !isPeerOfThisMac { return .otherAccount(vpnAccountName) }
+        if account == .different { return .otherAccount(vpnAccountName) }
         if !deviceOnline { return .offline(deviceName) }
         return .ok
     }
@@ -294,12 +389,12 @@ public final class RemoteCheckCache {
     }
 
     public func result(for deviceKey: String, now: Date = Date()) -> RemoteCheckResult? {
-        guard let (result, gen) = results[deviceKey], gen == generation,
+        guard let (result, gen) = results[WireGuardKey.canonical(deviceKey)], gen == generation,
               now.timeIntervalSince(result.checkedAt) < Self.lifetime else { return nil }
         return result
     }
 
     public func store(_ result: RemoteCheckResult, for deviceKey: String) {
-        results[deviceKey] = (result, generation)
+        results[WireGuardKey.canonical(deviceKey)] = (result, generation)
     }
 }

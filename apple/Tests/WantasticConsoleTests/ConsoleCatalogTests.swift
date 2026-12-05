@@ -99,8 +99,9 @@ import WantasticKit
     }
 
     @Test func everySectionHasAWebPage() {
-        #expect(ConsoleSection.allCases.count == 8)
-        #expect(ConsoleSection.allCases.filter(\.isNative) == [.overview, .devices, .account, .billing])
+        // No Billing section (owner decision): Account has the plan button.
+        #expect(ConsoleSection.allCases.count == 7)
+        #expect(ConsoleSection.allCases.filter(\.isNative) == [.overview, .devices, .account])
         #expect(ConsoleSection.access.webPage == .access)
     }
 
@@ -109,7 +110,6 @@ import WantasticKit
     /// (owner decision 2026-12-05: web checkout everywhere), and the app
     /// never mentions an App Store subscription.
     @Test func billingNeverLinksToAPurchasePage() {
-        #expect(ConsoleSection.billing.webPage == nil)
         #expect(WebPage.billing.path == "/billing")
         for section in ConsoleSection.allCases {
             #expect(section.webPage?.path.contains("billing") != true)

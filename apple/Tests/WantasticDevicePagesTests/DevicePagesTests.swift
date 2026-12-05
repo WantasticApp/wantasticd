@@ -163,14 +163,17 @@ private actor PortLog {
 }
 
 @Test func directAccessOrder() {
-    #expect(DirectAccess.evaluate(tunnelUp: false, isPeerOfThisMac: true, deviceOnline: true, deviceName: "a",
+    #expect(DirectAccess.evaluate(tunnelUp: false, account: .same, deviceOnline: true, deviceName: "a",
                                   hasAddress: true, vpnAccountName: nil) == .tunnelDown)
-    #expect(DirectAccess.evaluate(tunnelUp: true, isPeerOfThisMac: false, deviceOnline: true, deviceName: "a",
+    #expect(DirectAccess.evaluate(tunnelUp: true, account: .different, deviceOnline: true, deviceName: "a",
                                   hasAddress: true, vpnAccountName: "Work") == .otherAccount("Work"))
-    #expect(DirectAccess.evaluate(tunnelUp: true, isPeerOfThisMac: true, deviceOnline: false, deviceName: "a",
+    #expect(DirectAccess.evaluate(tunnelUp: true, account: .same, deviceOnline: false, deviceName: "a",
                                   hasAddress: true, vpnAccountName: nil) == .offline("a"))
-    #expect(DirectAccess.evaluate(tunnelUp: true, isPeerOfThisMac: true, deviceOnline: true, deviceName: "a",
+    #expect(DirectAccess.evaluate(tunnelUp: true, account: .same, deviceOnline: true, deviceName: "a",
                                   hasAddress: true, vpnAccountName: nil) == .ok)
+    // Unproven is never a block.
+    #expect(DirectAccess.evaluate(tunnelUp: true, account: .unknown, deviceOnline: true, deviceName: "a",
+                                  hasAddress: true, vpnAccountName: "Work") == .ok)
 }
 
 @MainActor

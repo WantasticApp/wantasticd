@@ -172,8 +172,6 @@ struct ConsoleSections: View {
             DevicesScreen(session: session)
         case .account:
             AccountScreen(session: session)
-        case .billing:
-            BillingScreen(session: session)
         case let other:
             BrowserSectionView(session: session, section: other)
         }

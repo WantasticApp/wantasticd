@@ -48,6 +48,9 @@ public protocol ConsoleDeviceHost: AnyObject {
     func tunnelPeer(publicKey: String) -> DeviceTunnelPeer?
     /// The account this iPhone's VPN is signed in to.
     var vpnAccountName: String? { get }
+    /// Whether a console device is in this iPhone's VPN account
+    /// (AccountIdentity); unknown never blocks.
+    func accountMatch(publicKey: String, address: String) -> AccountMatch
     func connectTunnel() async
     /// One echo, 1 s timeout.
     func pingFromHere(ip: String) async -> DevicePingReply
@@ -76,9 +79,15 @@ struct DeviceContext {
 
     /// Section 8.5 for one device.
     func access(_ peer: Peer) -> DirectAccess {
-        DirectAccess.evaluate(tunnelUp: host.tunnelIsUp, isPeerOfThisMac: host.tunnelPeer(publicKey: peer.publicKey) != nil,
+        DirectAccess.evaluate(tunnelUp: host.tunnelIsUp,
+                              account: host.accountMatch(publicKey: peer.publicKey, address: peer.assignedIp),
                               deviceOnline: peer.isOnline, deviceName: peer.displayName,
                               hasAddress: !peer.assignedIp.isEmpty, vpnAccountName: host.vpnAccountName)
+    }
+
+    /// The "couldn't confirm the account" note for a tool that may run.
+    func accountWarning(_ peer: Peer) -> String? {
+        d.warning(access(peer), account: host.accountMatch(publicKey: peer.publicKey, address: peer.assignedIp))
     }
 
     /// The address to reach the device at through this iPhone's tunnel.

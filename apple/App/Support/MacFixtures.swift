@@ -58,6 +58,12 @@ enum MacFixture {
         if let raw = argument("-UITestSelect"), let item = SidebarItem(rawValue: raw) { model.selection = item }
         if let id = argument("-UITestDevice") { model.openDevice(id) }
         if let raw = argument("-UITestTab"), let tab = DeviceTab(rawValue: raw) { model.pendingDeviceTab = tab }
+        // A device tool sheet open for the screenshot (e.g. "ping").
+        if let tool = argument("-UITestTool"), let id = argument("-UITestDevice") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                NotificationCenter.default.post(name: .wantasticDeviceTool, object: tool, userInfo: ["device": id])
+            }
+        }
         if let name = argument("-UITestPeer"),
            let peer = UITestFixture.current?.tunnel.core.status.peers.first(where: { $0.hostname == name }) {
             model.selection = .peers
@@ -77,8 +83,18 @@ final class MacFixturePortal: PortalAPI, @unchecked Sendable {
         func device(_ id: String, _ name: String, key: String, ip: String, online: Bool, family: String, os: String,
                     vendor: String = "", model: String = "", ports: [DiscoveredPort] = [], winbox: Bool = false,
                     seen: TimeInterval = 0, endpoint: String = "", country: String = "") -> Peer {
+            // Realistic, varied traffic per device (the Busiest devices chart
+            // must show a spread, not five equal bars).
+            let traffic: [String: (Int64, Int64)] = [
+                "p-this": (2_840_000_000, 610_000_000), "p1": (14_600_000_000, 3_900_000_000),
+                "p2": (420_000_000, 96_000_000), "p3": (6_300_000_000, 1_150_000_000),
+                "p4": (3_100_000_000, 2_450_000_000), "p5": (910_000_000, 240_000_000),
+                "p6": (0, 0), "p7": (57_000_000, 12_500_000), "p8": (1_740_000_000, 380_000_000),
+                "p9": (22_400_000_000, 4_100_000_000), "p10": (780_000_000, 120_000_000), "p11": (5_200_000_000, 900_000_000),
+            ]
+            let (rx, tx) = traffic[id] ?? (150_000_000, 40_000_000)
             var p = Peer(id: id, name: name, publicKey: key, assignedIp: ip, isOnline: online,
-                         lastSeenAt: now.addingTimeInterval(-seen), rxBytes: 1_200_000_000, txBytes: 310_000_000)
+                         lastSeenAt: now.addingTimeInterval(-seen), rxBytes: rx, txBytes: tx)
             p.deviceFamily = family
             p.clientType = "wantasticd"
             p.discoveredPorts = ports
@@ -116,6 +132,13 @@ final class MacFixturePortal: PortalAPI, @unchecked Sendable {
             device("p8", "office-5g", key: MacFixture.peerKey(8), ip: "10.255.0.9", online: true, family: "openwrt",
                    os: "OpenWrt", vendor: "Quectel", model: "RM520N-GL",
                    ports: [DiscoveredPort(port: 443, service: "https", isWebpage: true)]),
+            device("p9", "olt-central", key: MacFixture.peerKey(9), ip: "10.255.0.50", online: true, family: "linux",
+                   os: "Linux", vendor: "C-Data", model: "FD1608S-B1", ports: [DiscoveredPort(port: 22, service: "ssh")]),
+            device("p10", "onu-bakery", key: MacFixture.peerKey(10), ip: "10.255.0.51", online: true, family: "linux",
+                   os: "Linux", vendor: "ZTE", model: "F670L"),
+            device("p11", "mesh-gw", key: MacFixture.peerKey(11), ip: "10.255.0.53", online: true, family: "openwrt",
+                   os: "OpenWrt", vendor: "GL.iNet", model: "GL-MT6000",
+                   ports: [DiscoveredPort(port: 80, service: "http"), DiscoveredPort(port: 22, service: "ssh")])
         ]
     }
 
@@ -296,6 +319,72 @@ final class MacFixturePages: ConsolePagesAPI, @unchecked Sendable {
         if ["p-this", "p5"].contains(source) { return AccessCheck(allowed: true, reason: "rule", matchedRuleName: "Admins manage everything") }
         return AccessCheck(allowed: false, reason: "default_deny")
     }
+
+    // Round 3: the reach matrix and the Account page's extra cards.
+    private lazy var matrix: AccessMatrix = {
+        let ids = ["p-this", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"]
+        let admins: Set<String> = ["p-this", "p5"]
+        let allowed = ids.map { from in
+            ids.map { to in
+                if from == to { return false }
+                if admins.contains(from) { return true }
+                if ["p4"].contains(from) && to == "p6" { return true }
+                if from == "p3" && to == "p8" { return true }
+                return to == "p1" && from != "p6"
+            }
+        }
+        return AccessMatrix(peerIDs: ids, allowed: allowed)
+    }()
+    private var recipients = AlertRecipients(emails: ["noc@example.com", "oncall@example.com"], maxRecipients: 5,
+                                             accountEmail: "alex@example.com", canEdit: true)
+    private var tokens: [EnrollmentToken] = {
+        let now = Date()
+        return [
+            EnrollmentToken(id: "t1", name: "Branch routers", token: "wnt_enroll_5f2c9a", maxUses: 10, usageCount: 4,
+                            expiresAt: now.addingTimeInterval(86_400 * 21), createdAt: now.addingTimeInterval(-86_400 * 9),
+                            createdBy: "alex@example.com"),
+            EnrollmentToken(id: "t2", name: "Field laptops", token: "wnt_enroll_88e01b", maxUses: 0, usageCount: 12,
+                            createdAt: now.addingTimeInterval(-86_400 * 30), createdBy: "alex@example.com"),
+            EnrollmentToken(id: "t3", name: "Trade show demo", token: "wnt_enroll_0c77d4", maxUses: 3, usageCount: 3,
+                            expiresAt: now.addingTimeInterval(-86_400 * 2), createdAt: now.addingTimeInterval(-86_400 * 12)),
+        ]
+    }()
+    private var keys: [PasskeyInfo] = [
+        PasskeyInfo(id: "k1", name: "MacBook Touch ID", createdAt: Date().addingTimeInterval(-86_400 * 60),
+                    lastUsedAt: Date().addingTimeInterval(-3_600 * 20), synced: true),
+        PasskeyInfo(id: "k2", name: "YubiKey 5C", createdAt: Date().addingTimeInterval(-86_400 * 200)),
+    ]
+
+    func accessMatrix(protocolNumber: Int, port: Int) async throws -> AccessMatrix { lock.withLock { matrix } }
+    func setPairAccess(from source: String, to destination: String, allow: Bool, protocolNumber: Int,
+                       port: Int) async throws -> PairAccessResult {
+        try await Task.sleep(for: .milliseconds(250))
+        return lock.withLock {
+            if let r = matrix.peerIDs.firstIndex(of: source), let c = matrix.peerIDs.firstIndex(of: destination) {
+                matrix = matrix.setting(r, c, to: allow)
+            }
+            return PairAccessResult(allowed: allow, matrix: matrix)
+        }
+    }
+    func updateProfile(fullName: String, phone: String, company: String, language: String) async throws {}
+    func alertRecipients() async throws -> AlertRecipients { lock.withLock { recipients } }
+    func setAlertRecipients(_ emails: [String]) async throws -> AlertRecipients {
+        lock.withLock { recipients.emails = emails; return recipients }
+    }
+    func enrollmentTokens(tenantID: String) async throws -> [EnrollmentToken] { lock.withLock { tokens } }
+    func createEnrollmentToken(tenantID: String, name: String, expiresInDays: Int, maxUses: Int) async throws -> EnrollmentToken {
+        let t = EnrollmentToken(id: UUID().uuidString, name: name, token: "wnt_enroll_" + UUID().uuidString.prefix(6).lowercased(),
+                                maxUses: maxUses, expiresAt: expiresInDays > 0 ? Date().addingTimeInterval(Double(expiresInDays) * 86_400) : nil,
+                                createdAt: Date(), createdBy: "alex@example.com")
+        lock.withLock { tokens.insert(t, at: 0) }
+        return t
+    }
+    func deleteEnrollmentToken(tenantID: String, id: String) async throws { lock.withLock { tokens.removeAll { $0.id == id } } }
+    func passkeys() async throws -> [PasskeyInfo] { lock.withLock { keys } }
+    func renamePasskey(id: String, name: String) async throws {
+        lock.withLock { if let i = keys.firstIndex(where: { $0.id == id }) { keys[i].name = name } }
+    }
+    func deletePasskey(id: String) async throws { lock.withLock { keys.removeAll { $0.id == id } } }
 }
 
 /// The device pages' fixture snapshots, shared with the iOS app

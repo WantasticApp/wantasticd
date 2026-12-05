@@ -1,7 +1,5 @@
-#if os(macOS)
 import Charts
 import SwiftUI
-import WantasticConsole
 import WantasticConsoleAPI
 import WantasticDevicePages
 import WantasticKit
@@ -24,7 +22,9 @@ struct HistoryChart: View {
     @State private var hover: Date?
 
     /// Fixed order, fixed colours: the first series is always blue.
-    private static let palette: [Color] = [.blue, .orange]
+    /// The app's validated categorical pair (validate_palette.js: light on
+    /// #FFFFFF and dark on #1C1C1E both pass), the same as the Mac charts.
+    private static let palette: [Color] = [.wt(0x2A78D6, 0x3987E5), .wt(0xEB6834, 0xD95926)]
 
     var body: some View {
         let names = points.reduce(into: [String]()) { if !$0.contains($1.series) { $0.append($1.series) } }
@@ -91,14 +91,19 @@ struct HistoryChart: View {
 
 // MARK: - Wi-Fi (device-recorded history blocks)
 
-struct WiFiHistorySection: View {
+public struct WiFiHistorySection: View {
     let rows: WiFiHistoryRows
     let d: DeviceStrings
     @State private var radioMetric = "stations"
     @State private var stationID: String?
     @State private var stationMetric = "signal"
 
-    var body: some View {
+    public init(rows: WiFiHistoryRows, d: DeviceStrings) {
+        self.rows = rows
+        self.d = d
+    }
+
+    public var body: some View {
         MacSection(d("m.hist.wifi")) {
             ForEach(Array(rows.radios.enumerated()), id: \.element.id) { i, row in
                 if i > 0 { RowDivider() }
@@ -174,7 +179,7 @@ struct WiFiHistorySection: View {
 
 // MARK: - Cellular (hub-stored signal history)
 
-struct CellularHistorySection: View {
+public struct CellularHistorySection: View {
     let device: Peer
     let page: DevicePageModel
     let d: DeviceStrings
@@ -183,12 +188,23 @@ struct CellularHistorySection: View {
     @State private var error: String?
     @State private var metric = "rsrp"
 
-    var body: some View {
+    public init(device: Peer, page: DevicePageModel, d: DeviceStrings) {
+        self.device = device
+        self.page = page
+        self.d = d
+    }
+
+    public var body: some View {
         Group {
             if let error {
                 ErrorCard(title: d("m.hist.cellFailed"), message: writeErrorText(error, d), retryTitle: d("state.tryAgain"),
                           helpTitle: d("common.getHelp")) { Task { await load() } }
-            } else if let tower, !tower.history.isEmpty {
+            } else if let tower {
+              VStack(alignment: .leading, spacing: DSScale.sectionGap) {
+                // The tower card, its map and the neighbour cells come from
+                // the same GetTenantCellularTower reply (DEVICE_PARITY.md).
+                CellTowerCard(tower: tower, d: d)
+                if !tower.history.isEmpty {
                 MacSection(d("m.hist.cellular")) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -213,6 +229,8 @@ struct CellularHistorySection: View {
                     }
                     .padding(14)
                 }
+                }
+              }
             }
         }
         .task(id: device.publicKey) { if !loaded { await load() } }
@@ -230,4 +248,3 @@ struct CellularHistorySection: View {
         }
     }
 }
-#endif

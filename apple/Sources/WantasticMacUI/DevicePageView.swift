@@ -1,4 +1,5 @@
 #if os(macOS)
+import os
 import SwiftUI
 import WantasticAppModel
 import WantasticConsole
@@ -22,6 +23,8 @@ public struct DevicePageView: View {
         self.device = device
     }
 
+    static let log = Logger(subsystem: "app.wantastic.mac", category: "device-page")
+
     public var body: some View {
         let d = model.deviceStrings
         let current = detail?.peer.value ?? device
@@ -32,13 +35,32 @@ public struct DevicePageView: View {
             VStack(alignment: .leading, spacing: MacScale.sectionGap) {
                 if let page {
                     DeviceHeader(model: model, device: current, page: page, tool: $tool)
-                    if page.isStale(peer: current) {
-                        banner(d("header.stale", ["age": d.relative(page.state?.lastSyncAt)]), page: page)
+                    let failed = page.error != nil && page.data == nil
+                    // One message per cause: no stale banner over an error,
+                    // and never "Last reported —".
+                    if page.isStale(peer: current) && !failed {
+                        if let at = page.state?.lastSyncAt {
+                            banner(d("header.stale", ["age": d.relative(at)]), page: page)
+                        } else {
+                            banner(d("header.neverReported"), page: page)
+                        }
                     }
-                    TabStrip(model: model, page: page, tabs: page.tabs(peer: current))
+                    if !failed {
+                        TabStrip(model: model, page: page, tabs: page.tabs(peer: current))
+                    }
                     if let error = page.error, page.data == nil {
-                        ErrorCard(title: d("state.loadFailed"), message: errorText(error), retryTitle: d("state.tryAgain"),
-                                  helpTitle: d("common.getHelp")) { Task { await page.load() } }
+                        if DeviceTabCatalog.isRouterOS(current) {
+                            // No WUSP details from this MikroTik: its RouterOS
+                            // overview (identity, uptime, CPU, interfaces)
+                            // over the RouterOS API instead of an error.
+                            Label(d("header.neverReportedRouterOS"), systemImage: "info.circle")
+                                .font(.subheadline).foregroundStyle(WTColor.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            RouterOSTab(d: d, device: current, page: page)
+                        } else {
+                            ErrorCard(title: d("state.loadFailed"), message: errorText(error), retryTitle: d("state.tryAgain"),
+                                      helpTitle: d("common.getHelp")) { Task { await page.load() } }
+                        }
                     } else if page.data == nil && page.loading {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 160)
                     } else {
@@ -72,6 +94,10 @@ public struct DevicePageView: View {
             self.detail = detail
             async let run: Void = detail.run()
             await page.load()
+            if let error = page.error {
+                // The real reason, for Console.app and diagnostics.
+                Self.log.error("device \(device.id, privacy: .public) details: \(error, privacy: .public)")
+            }
             model.noteReport(page.data?.remote, publicKey: device.publicKey)
             // One short ping when the page opens (never repeated on its own).
             let ping = model.devicePing(device.id)
@@ -168,8 +194,8 @@ public struct DevicePageView: View {
     private func banner(_ text: String, page: DevicePageModel) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "clock.badge.exclamationmark").foregroundStyle(WTTint.heroWarn.text)
-            Text(text).font(.subheadline)
-            Spacer()
+            Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
             Button(model.deviceStrings("header.refresh")) { Task { await page.refresh() } }
                 .disabled(page.syncing)
             WTGetHelpButton(model.deviceStrings("common.getHelp"), iconOnly: true)
@@ -182,7 +208,13 @@ public struct DevicePageView: View {
         switch raw {
         case "timeout": return model.deviceStrings("state.timeout")
         case "offline": return model.deviceStrings("state.offline")
-        default: return raw
+        default:
+            // Foundation's catch-all says nothing; name the likely cause.
+            if raw.isEmpty || raw.localizedCaseInsensitiveContains("unexpected error") || raw.contains("NSURLErrorDomain")
+                || raw.contains("error 0") {
+                return model.deviceStrings("header.neverReported")
+            }
+            return raw
         }
     }
 }
@@ -331,32 +363,93 @@ struct TabStrip: View {
     let model: MainWindowModel
     @Bindable var page: DevicePageModel
     let tabs: [DeviceTab]
+    /// Each chip's natural width, measured off-screen once per title.
+    @State private var widths: [DeviceTab: CGFloat] = [:]
+    @State private var moreWidth: CGFloat = 96
+    @State private var available: CGFloat = 0
+
+    private let spacing: CGFloat = 6
+
+    /// As many chips as fit the strip's width, in order; the rest go in the
+    /// More menu, which always stays at the trailing edge. No horizontal
+    /// scrolling, so no tab is ever hidden without an affordance.
+    static func visibleCount(widths: [CGFloat], available: CGFloat, moreWidth: CGFloat, spacing: CGFloat) -> Int {
+        guard available > 0 else { return widths.count }
+        let total = widths.reduce(0, +) + spacing * CGFloat(max(widths.count - 1, 0))
+        if total <= available { return widths.count }
+        var used = moreWidth
+        var n = 0
+        for w in widths {
+            let next = used + spacing + w
+            if next > available { break }
+            used = next
+            n += 1
+        }
+        return max(n, 1)
+    }
 
     var body: some View {
-        let shown = Array(tabs.prefix(9))
-        let more = Array(tabs.dropFirst(9))
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(shown) { tab in
-                    ChipButton(title: model.deviceStrings.tabTitle(tab), symbol: tab.symbol, selected: page.selectedTab == tab) {
-                        page.selectedTab = tab
-                    }
-                    .accessibilityIdentifier("device-tab-\(tab.rawValue)")
-                }
-                if !more.isEmpty {
-                    Menu(model.deviceStrings("tab.more")) {
-                        ForEach(more) { tab in
-                            Button(model.deviceStrings.tabTitle(tab)) { page.selectedTab = tab }
-                        }
-                    }
-                    .fixedSize()
-                }
+        // The menu may name the selected tab: room for the widest title.
+        let reserve = max(moreWidth, (widths.values.max() ?? 0) + 22)
+        let count = Self.visibleCount(widths: tabs.map { widths[$0] ?? 110 }, available: available,
+                                      moreWidth: reserve, spacing: spacing)
+        let shown = Array(tabs.prefix(count))
+        let more = Array(tabs.dropFirst(count))
+        HStack(spacing: spacing) {
+            ForEach(shown) { tab in
+                chip(tab)
             }
-            .padding(.vertical, 2)
+            Spacer(minLength: 0)
+            if !more.isEmpty {
+                moreMenu(more)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+        // The measuring row: every chip at its natural size, invisible.
+        .background(alignment: .topLeading) {
+            HStack(spacing: spacing) {
+                ForEach(tabs) { tab in
+                    chip(tab)
+                        .fixedSize()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths[tab] = $0 }
+                }
+                moreMenu([])
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { moreWidth = max($0, 60) }
+            }
+            .fixedSize()
+            .hidden()
+            .accessibilityHidden(true)
+        }
+        .padding(.vertical, 2)
         .onChange(of: tabs) { _, new in
             if !new.contains(page.selectedTab) { page.selectedTab = .overview }
         }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func chip(_ tab: DeviceTab) -> some View {
+        ChipButton(title: model.deviceStrings.tabTitle(tab), symbol: tab.symbol, selected: page.selectedTab == tab) {
+            withAnimation(.easeOut(duration: 0.15)) { page.selectedTab = tab }
+        }
+        .accessibilityIdentifier("device-tab-\(tab.rawValue)")
+    }
+
+    private func moreMenu(_ more: [DeviceTab]) -> some View {
+        let d = model.deviceStrings
+        let inMore = more.contains(page.selectedTab)
+        return Menu {
+            ForEach(more) { tab in
+                Button { page.selectedTab = tab } label: { Label(d.tabTitle(tab), systemImage: tab.symbol) }
+            }
+        } label: {
+            Label(inMore ? d.tabTitle(page.selectedTab) : d("tab.more"), systemImage: inMore ? page.selectedTab.symbol : "ellipsis.circle")
+                .font(.subheadline.weight(inMore ? .semibold : .regular))
+        }
+        .menuIndicator(.visible)
+        .tint(inMore ? .accentColor : nil)
+        .fixedSize()
+        .accessibilityIdentifier("device-tab-more")
     }
 }
 

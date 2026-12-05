@@ -27,6 +27,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let logger = Logger(subsystem: "app.wantastic.mac", category: "app")
 
     static func main() {
+        // Arabic chosen for the app (WANTASTIC_LANG) on a system in another
+        // language: AppKit must mirror too, or the split view and toolbar
+        // stay left to right while the SwiftUI columns flip. The argument
+        // domain lasts for this launch only and nothing is saved.
+        if TrayStrings.current.language == "ar", Locale.preferredLanguages.first?.hasPrefix("ar") != true {
+            var args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            args["AppleLanguages"] = ["ar"]
+            // AppKit's own switch for a right-to-left interface.
+            args["NSForceRightToLeftWritingDirection"] = true
+            args["AppleTextDirection"] = true
+            UserDefaults.standard.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -87,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tray.openConsoleWindow = { [weak self] in self?.showMain() }
         tray.openAccountDeletion = { [weak self] in self?.showConsoleAccount() ?? false }
         tray.quickActions = { [weak self] entry in self?.trayQuickActions(entry) ?? [] }
+        tray.activeAccountName = { [weak self] in self?.hub?.model.activeAccountName }
         self.controller = controller
         self.tray = tray
         signInIfNeeded(controller)
@@ -151,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var makeConsole: @MainActor () -> ConsoleSession = { [weak self] in
             ConsoleSession(services: .live(appVersion: version), strings: strings, host: self)
         }
-        var makeAPI: @MainActor (ConsoleSession) -> any DeviceAPI = { LiveDeviceAPI(connection: $0.services.connection) }
+        var makeAPI: @MainActor (ConsoleSession) -> any DeviceAPI = { LiveDeviceAPI(connection: $0.services.connection, downloads: $0.snapshotDownloads) }
         var terminal = TerminalServices.live(appGroup: "group.app.wantastic.mac")
         #if DEBUG
         if MacFixture.isOn {

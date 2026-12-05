@@ -1,4 +1,5 @@
 import SwiftUI
+import WantasticKit
 import WantasticAppModel
 import WantasticConsole
 import WantasticControl
@@ -394,7 +395,7 @@ struct PeerDetailView: View {
 
     var body: some View {
         // The latest copy of this peer, keyed by its public key.
-        if let current = model.controller.status?.peers.first(where: { $0.publicKey == publicKey }) {
+        if let current = model.controller.status?.peers.first(where: { WireGuardKey.same($0.publicKey, publicKey) }) {
             detail(current)
         } else {
             ContentUnavailableView(s("peers.title"), systemImage: "point.3.connected.trianglepath.dotted")

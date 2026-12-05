@@ -68,3 +68,15 @@ func macPagesStringsAreComplete(_ lang: String) throws {
     #expect(ActivitySentence.make(login, m).sentence == "Signed in from an unrecognised browser")
     #expect(ActivitySentence.make(login, m).detail == nil)
 }
+
+// Round 3: the device tab strip shows what fits and keeps More at the
+// trailing edge instead of scrolling tabs out of sight.
+@Test func tabStripFitsChipsAndKeepsMore() {
+    let widths: [CGFloat] = [100, 90, 80, 120, 110, 95]
+    let total = widths.reduce(0, +) + 6 * 5
+    #expect(TabStrip.visibleCount(widths: widths, available: total, moreWidth: 90, spacing: 6) == 6)
+    // 90 (More) + 6 + 100 + 6 + 90 + 6 + 80 = 378 fits 400; adding 120 does not.
+    #expect(TabStrip.visibleCount(widths: widths, available: 400, moreWidth: 90, spacing: 6) == 3)
+    #expect(TabStrip.visibleCount(widths: widths, available: 50, moreWidth: 90, spacing: 6) == 1)
+    #expect(TabStrip.visibleCount(widths: widths, available: 0, moreWidth: 90, spacing: 6) == 6)
+}

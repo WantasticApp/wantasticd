@@ -70,17 +70,37 @@ public final class SSHSession: SSHShellSession, @unchecked Sendable {
     }
 
     public let config: Config
+
+    // Thread safety: the callbacks and the host key are read on NIO's event
+    // loop threads and may be set from any thread, so every access goes
+    // through `lock`. Setting them before `start()` remains the intended use;
+    // a later change simply applies to the next event.
+
     /// Decides on the presented host key (algorithm, fingerprint).
-    public var checkHostKey: (@Sendable (_ algorithm: String, _ fingerprint: String) async -> HostKeyDecision)?
-    public var onOutput: (@Sendable ([UInt8]) -> Void)?
+    public var checkHostKey: (@Sendable (_ algorithm: String, _ fingerprint: String) async -> HostKeyDecision)? {
+        get { lock.withLock { _checkHostKey } }
+        set { lock.withLock { _checkHostKey = newValue } }
+    }
+    public var onOutput: (@Sendable ([UInt8]) -> Void)? {
+        get { lock.withLock { _onOutput } }
+        set { lock.withLock { _onOutput = newValue } }
+    }
     /// The shell ended (nil: normally, e.g. `exit`).
-    public var onClose: (@Sendable (SSHSessionError?) -> Void)?
+    public var onClose: (@Sendable (SSHSessionError?) -> Void)? {
+        get { lock.withLock { _onClose } }
+        set { lock.withLock { _onClose = newValue } }
+    }
 
     /// The host key the server presented, once known.
-    public private(set) var hostFingerprint: String?
-    public private(set) var hostAlgorithm: String?
+    public var hostFingerprint: String? { lock.withLock { _hostFingerprint } }
+    public var hostAlgorithm: String? { lock.withLock { _hostAlgorithm } }
 
     private let lock = NSLock()
+    private var _checkHostKey: (@Sendable (_ algorithm: String, _ fingerprint: String) async -> HostKeyDecision)?
+    private var _onOutput: (@Sendable ([UInt8]) -> Void)?
+    private var _onClose: (@Sendable (SSHSessionError?) -> Void)?
+    private var _hostFingerprint: String?
+    private var _hostAlgorithm: String?
     private var channel: Channel?
     private var shell: Channel?
     private var closed = false
@@ -100,8 +120,8 @@ public final class SSHSession: SSHShellSession, @unchecked Sendable {
             let algorithm = parsed?.algorithm ?? "?"
             let fingerprint = parsed?.fingerprint ?? "?"
             self.lock.withLock {
-                self.hostAlgorithm = algorithm
-                self.hostFingerprint = fingerprint
+                self._hostAlgorithm = algorithm
+                self._hostFingerprint = fingerprint
             }
             let decision = await self.checkHostKey?(algorithm, fingerprint) ?? .reject
             if case .changed(let saved) = decision {
@@ -158,7 +178,7 @@ public final class SSHSession: SSHShellSession, @unchecked Sendable {
             let shell = try await shellPromise.futureResult.get()
             lock.withLock { self.shell = shell }
             shell.closeFuture.whenComplete { [weak self] _ in
-                self?.channel?.close(promise: nil)
+                self?.close()
             }
         } catch {
             channel.close(promise: nil)
@@ -198,7 +218,7 @@ public final class SSHSession: SSHShellSession, @unchecked Sendable {
         let (wasClosed, error, callback) = lock.withLock { () -> (Bool, SSHSessionError?, (@Sendable (SSHSessionError?) -> Void)?) in
             let was = closed
             closed = true
-            return (was, lastError, onClose)
+            return (was, lastError, _onClose)
         }
         if !wasClosed { callback?(error) }
     }

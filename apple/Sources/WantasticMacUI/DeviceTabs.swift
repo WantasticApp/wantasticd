@@ -26,11 +26,15 @@ struct DeviceTabContent: View {
         case .wifi:
             VStack(alignment: .leading, spacing: MacScale.sectionGap) {
                 WiFiTab(strings: d, wifi: data.wifi)
+                if !data.wifiStations.isEmpty { StationMetricsSection(stations: data.wifiStations, d: d) }
                 if !data.wifiHistory.isEmpty { WiFiHistorySection(rows: data.wifiHistory, d: d) }
             }
         case .cellular:
             VStack(alignment: .leading, spacing: MacScale.sectionGap) {
                 CellularTab(strings: d, cellular: data.cellular)
+                if let fix = data.cellular.gnss {
+                    GNSSMapCard(latitude: fix.latitude, longitude: fix.longitude, source: fix.source, d: d)
+                }
                 CellularHistorySection(device: device, page: page, d: d)
             }
         case .lan: LanTab(strings: d, rows: data.lan)
@@ -40,10 +44,15 @@ struct DeviceTabContent: View {
         case .dns: DNSTab(strings: d, dns: data.dns)
         case .information: InformationTab(model: model, device: device, detail: detail)
         case .tools: ToolsTab(model: model, device: device, report: data.remote, tool: $tool)
-        case .settings: DeviceSettingsTab(model: model, device: device, page: page)
-        case .dataModel: DataModelTab(model: model, page: page)
-        case .backups: BackupsTab(model: model, device: device, page: page)
-        case .routeros: RouterOSTab(model: model, device: device, page: page)
+        // The management tabs are shared with iOS (WantasticConsole/DeviceShared).
+        case .settings: DeviceSettingsTab(d: d, device: device, page: page)
+        case .dataModel: DataModelTab(d: d, page: page)
+        case .backups: BackupsTab(d: d, device: device, page: page)
+        case .routeros: RouterOSTab(d: d, device: device, page: page)
+        case .fiber: FiberTab(d: d, device: device, page: page)
+        case .links: LinksTab(d: d, device: device, page: page)
+        case .easyMesh: EasyMeshTab(d: d, device: device, page: page)
+        case .wantasticMesh: WantasticMeshTab(d: d, device: device, page: page)
         }
     }
 }

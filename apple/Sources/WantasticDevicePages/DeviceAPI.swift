@@ -24,6 +24,9 @@ public protocol DeviceAPI: Sendable {
     /// DeviceBackups.swift, RouterOS.swift). Fakes that don't need it get
     /// the default, which refuses.
     func rpc(_ service: String, _ method: String, json: Data, timeout: Duration) async throws -> Data
+    /// The backup file downloads (HTTP with the console session;
+    /// SnapshotDownloads.swift). nil where there is no console session.
+    var downloads: SnapshotDownloadClient? { get }
 }
 
 /// A device API that cannot make the call (test and screenshot fixtures).
@@ -38,6 +41,8 @@ public enum DeviceAPIError: Error, Equatable, LocalizedError {
 }
 
 extension DeviceAPI {
+    public var downloads: SnapshotDownloadClient? { nil }
+
     public func rpc(_ service: String, _ method: String, json: Data, timeout: Duration) async throws -> Data {
         throw DeviceAPIError.unsupported(service + "." + method)
     }
@@ -49,9 +54,11 @@ public struct LiveDeviceAPI: DeviceAPI {
     static let peerService = "TenantPeerService"
 
     private let connection: ConsoleConnection
+    public let downloads: SnapshotDownloadClient?
 
-    public init(connection: ConsoleConnection) {
+    public init(connection: ConsoleConnection, downloads: SnapshotDownloadClient? = nil) {
         self.connection = connection
+        self.downloads = downloads
     }
 
     public func deviceState(publicKey: String) async throws -> WUSPDeviceState? {

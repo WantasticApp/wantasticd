@@ -5,13 +5,13 @@ import WantasticKit
 /// The sidebar's sections, the web console's order. Sections not built in
 /// the app yet open their web page.
 public enum ConsoleSection: String, CaseIterable, Identifiable, Sendable {
-    case overview, devices, topology, exitNodes, localAccess, access, account, billing
+    case overview, devices, topology, exitNodes, localAccess, access, account
 
     public var id: String { rawValue }
 
     public var isNative: Bool {
         switch self {
-        case .overview, .devices, .account, .billing: return true
+        case .overview, .devices, .account: return true
         case .topology, .exitNodes, .localAccess, .access: return false
         }
     }
@@ -25,7 +25,6 @@ public enum ConsoleSection: String, CaseIterable, Identifiable, Sendable {
         case .localAccess: return "nav.localAccess"
         case .access: return "nav.access"
         case .account: return "nav.account"
-        case .billing: return "nav.billing"
         }
     }
 
@@ -38,13 +37,11 @@ public enum ConsoleSection: String, CaseIterable, Identifiable, Sendable {
         case .localAccess: return "house"
         case .access: return "checkmark.shield"
         case .account: return "person.crop.circle"
-        case .billing: return "creditcard"
         }
     }
 
-    /// The web console page for this section ("Open in browser"). Billing
-    /// has none: the app shows the plan and its status but never sends the
-    /// user to the page where plans are bought (guidelines 3.1.1, 3.1.3).
+    /// The web console page for this section ("Open in browser"). There is
+    /// no Billing section: Account has the one plan button (web checkout).
     public var webPage: WebPage? {
         switch self {
         case .overview: return .dashboard
@@ -52,7 +49,6 @@ public enum ConsoleSection: String, CaseIterable, Identifiable, Sendable {
         case .topology: return .topology
         case .access: return .access
         case .account: return .accountProfile
-        case .billing: return nil
         }
     }
 }
@@ -176,8 +172,6 @@ struct ConsoleSplitView: View {
             }
         case .account:
             AccountView(session: session)
-        case .billing:
-            BillingView(session: session)
         case let section:
             BrowserSectionView(session: session, section: section)
         }

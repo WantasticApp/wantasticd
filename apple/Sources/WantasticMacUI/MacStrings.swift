@@ -32,6 +32,7 @@ public struct MacStrings: Sendable {
 let macCatalog: [String: [String: String]] = [
     "en": [
         "window.title": "Wantastic",
+        "peers.accessNone": "No remote access detected yet",
         "sidebar.home": "Home", "sidebar.peers": "Peers", "sidebar.devices": "Devices", "sidebar.console": "Console",
         "sidebar.overview": "Overview", "sidebar.account": "Account", "sidebar.billing": "Billing",
         "sidebar.web": "Web console", "sidebar.webFootnote": "Opens in your browser", "sidebar.topology": "Topology",
@@ -117,6 +118,7 @@ let macCatalog: [String: [String: String]] = [
     ],
     "fr": [
         "window.title": "Wantastic",
+        "peers.accessNone": "Aucun accès à distance détecté pour l'instant",
         "sidebar.home": "Accueil", "sidebar.peers": "Pairs", "sidebar.devices": "Appareils", "sidebar.console": "Console",
         "sidebar.overview": "Aperçu", "sidebar.account": "Compte", "sidebar.billing": "Facturation",
         "sidebar.web": "Console web", "sidebar.webFootnote": "S'ouvre dans votre navigateur", "sidebar.topology": "Topologie",
@@ -203,6 +205,7 @@ let macCatalog: [String: [String: String]] = [
     ],
     "ar": [
         "window.title": "Wantastic",
+        "peers.accessNone": "لم يُكتشف وصول عن بُعد بعد",
         "sidebar.home": "الرئيسية", "sidebar.peers": "الأقران", "sidebar.devices": "الأجهزة", "sidebar.console": "وحدة التحكم",
         "sidebar.overview": "نظرة عامة", "sidebar.account": "الحساب", "sidebar.billing": "الفوترة",
         "sidebar.web": "وحدة التحكم على الويب", "sidebar.webFootnote": "تُفتح في متصفحك", "sidebar.topology": "المخطط",
@@ -288,6 +291,7 @@ let macCatalog: [String: [String: String]] = [
     ],
     "es": [
         "window.title": "Wantastic",
+        "peers.accessNone": "Aún no se ha detectado acceso remoto",
         "sidebar.home": "Inicio", "sidebar.peers": "Pares", "sidebar.devices": "Dispositivos", "sidebar.console": "Consola",
         "sidebar.overview": "Resumen", "sidebar.account": "Cuenta", "sidebar.billing": "Facturación",
         "sidebar.web": "Consola web", "sidebar.webFootnote": "Se abre en tu navegador", "sidebar.topology": "Topología",
@@ -374,6 +378,7 @@ let macCatalog: [String: [String: String]] = [
     ],
     "de": [
         "window.title": "Wantastic",
+        "peers.accessNone": "Noch kein Fernzugriff erkannt",
         "sidebar.home": "Start", "sidebar.peers": "Peers", "sidebar.devices": "Geräte", "sidebar.console": "Konsole",
         "sidebar.overview": "Übersicht", "sidebar.account": "Konto", "sidebar.billing": "Abrechnung",
         "sidebar.web": "Webkonsole", "sidebar.webFootnote": "Öffnet sich im Browser", "sidebar.topology": "Topologie",

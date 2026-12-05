@@ -81,13 +81,25 @@ public final class KnownHostsStore: @unchecked Sendable {
 /// synchronised, never in defaults, files or logs (section 7.2).
 public protocol SSHSecretStore: Sendable {
     func password(deviceID: String, user: String) -> String?
-    func setPassword(_ password: String?, deviceID: String, user: String)
+    /// False when the Keychain refused the item (the caller says so).
+    @discardableResult func setPassword(_ password: String?, deviceID: String, user: String) -> Bool
     func privateKey() -> Curve25519.Signing.PrivateKey?
-    func setPrivateKey(_ key: Curve25519.Signing.PrivateKey?)
+    @discardableResult func setPrivateKey(_ key: Curve25519.Signing.PrivateKey?) -> Bool
     /// The saved passwords (device id, user), for Settings › Privacy.
     func savedPasswords() -> [(deviceID: String, user: String)]
 }
 
+/// The Keychain refused to save an SSH secret.
+public struct SSHSecretSaveError: Error, Equatable {
+    public let status: OSStatus
+}
+
+/// The data protection keychain (kSecUseDataProtectionKeychain), where
+/// "this device only, after first unlock" is enforced and no ACL prompt
+/// appears. A process without a keychain-access-group entitlement (an
+/// unsigned tool, `swift test`) gets errSecMissingEntitlement there and
+/// falls back to the file keychain. Items saved by earlier builds in the
+/// file keychain are read once and moved over.
 public struct KeychainSSHSecretStore: SSHSecretStore {
     static let keyService = "app.wantastic.ssh.key"
     static let keyAccount = "ed25519"
@@ -95,62 +107,53 @@ public struct KeychainSSHSecretStore: SSHSecretStore {
     public init() {}
 
     public func password(deviceID: String, user: String) -> String? {
-        var query = passwordQuery(deviceID: deviceID, user: user)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        read(passwordQuery(deviceID: deviceID, user: user), label: "Wantastic SSH (\(user))")
+            .flatMap { String(data: $0, encoding: .utf8) }
     }
 
-    public func setPassword(_ password: String?, deviceID: String, user: String) {
+    @discardableResult
+    public func setPassword(_ password: String?, deviceID: String, user: String) -> Bool {
         let query = passwordQuery(deviceID: deviceID, user: user)
-        SecItemDelete(query as CFDictionary)
-        guard let password, !password.isEmpty else { return }
-        var add = query
-        add[kSecValueData as String] = Data(password.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        add[kSecAttrLabel as String] = "Wantastic SSH (\(user))"
-        SecItemAdd(add as CFDictionary, nil)
+        delete(query)
+        guard let password, !password.isEmpty else { return true }
+        return write(query, Data(password.utf8), label: "Wantastic SSH (\(user))") == errSecSuccess
     }
 
     public func privateKey() -> Curve25519.Signing.PrivateKey? {
-        var query = keyQuery()
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return try? Curve25519.Signing.PrivateKey(rawRepresentation: data)
+        read(keyQuery(), label: "Wantastic SSH key").flatMap { try? Curve25519.Signing.PrivateKey(rawRepresentation: $0) }
     }
 
-    public func setPrivateKey(_ key: Curve25519.Signing.PrivateKey?) {
+    @discardableResult
+    public func setPrivateKey(_ key: Curve25519.Signing.PrivateKey?) -> Bool {
         let query = keyQuery()
-        SecItemDelete(query as CFDictionary)
-        guard let key else { return }
-        var add = query
-        add[kSecValueData as String] = key.rawRepresentation
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        add[kSecAttrLabel as String] = "Wantastic SSH key"
-        SecItemAdd(add as CFDictionary, nil)
+        delete(query)
+        guard let key else { return true }
+        return write(query, key.rawRepresentation, label: "Wantastic SSH key") == errSecSuccess
     }
 
     public func savedPasswords() -> [(deviceID: String, user: String)] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassInternetPassword,
-            kSecAttrProtocol as String: kSecAttrProtocolSSH,
-            kSecAttrSynchronizable as String: false,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-        ]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let items = out as? [[String: Any]] else {
-            return []
+        var seen = Set<String>()
+        var out: [(deviceID: String, user: String)] = []
+        for dataProtection in [true, false] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassInternetPassword,
+                kSecAttrProtocol as String: kSecAttrProtocolSSH,
+                kSecAttrSynchronizable as String: false,
+                kSecReturnAttributes as String: true,
+                kSecMatchLimit as String: kSecMatchLimitAll,
+            ]
+            if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
+            var result: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+                  let items = result as? [[String: Any]] else { continue }
+            for item in items {
+                guard let server = item[kSecAttrServer as String] as? String, server.hasPrefix(Self.serverPrefix),
+                      let user = item[kSecAttrAccount as String] as? String else { continue }
+                let id = String(server.dropFirst(Self.serverPrefix.count))
+                if seen.insert(id + "|" + user).inserted { out.append((id, user)) }
+            }
         }
-        return items.compactMap { item in
-            guard let server = item[kSecAttrServer as String] as? String, server.hasPrefix(Self.serverPrefix),
-                  let user = item[kSecAttrAccount as String] as? String else { return nil }
-            return (String(server.dropFirst(Self.serverPrefix.count)), user)
-        }
+        return out
     }
 
     static let serverPrefix = "wantastic-device:"
@@ -173,6 +176,69 @@ public struct KeychainSSHSecretStore: SSHSecretStore {
             kSecAttrSynchronizable as String: false,
         ]
     }
+
+    // MARK: Keychain
+
+    private func scoped(_ query: [String: Any], dataProtection: Bool) -> [String: Any] {
+        var q = query
+        if dataProtection { q[kSecUseDataProtectionKeychain as String] = true }
+        return q
+    }
+
+    /// The data protection keychain first; an item only the file keychain
+    /// holds (an earlier build's) moves over on this read.
+    private func read(_ query: [String: Any], label: String) -> Data? {
+        var dataProtectionUsable = true
+        for dataProtection in [true, false] {
+            var q = scoped(query, dataProtection: dataProtection)
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(q as CFDictionary, &result)
+            if status == errSecSuccess, let data = result as? Data {
+                if !dataProtection && dataProtectionUsable && move(query, data, label: label) {
+                    SecItemDelete(scoped(query, dataProtection: false) as CFDictionary)
+                }
+                return data
+            }
+            if dataProtection && status == errSecMissingEntitlement { dataProtectionUsable = false }
+            if status != errSecMissingEntitlement && status != errSecItemNotFound { return nil }
+        }
+        return nil
+    }
+
+    private func move(_ query: [String: Any], _ data: Data, label: String) -> Bool {
+        var add = scoped(query, dataProtection: true)
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrLabel as String] = label
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func delete(_ query: [String: Any]) {
+        for dataProtection in [true, false] {
+            SecItemDelete(scoped(query, dataProtection: dataProtection) as CFDictionary)
+        }
+    }
+
+    /// Saves in the data protection keychain, else (no entitlement) the file
+    /// keychain; returns the status of the last try.
+    private func write(_ query: [String: Any], _ data: Data, label: String) -> OSStatus {
+        var status = errSecMissingEntitlement
+        for dataProtection in [true, false] {
+            var add = scoped(query, dataProtection: dataProtection)
+            add[kSecValueData as String] = data
+            add[kSecAttrLabel as String] = label
+            // Honoured by the data protection keychain only; the file
+            // keychain can refuse the attribute (errSecParam).
+            if dataProtection {
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            status = SecItemAdd(add as CFDictionary, nil)
+            if status != errSecMissingEntitlement { return status }
+        }
+        return status
+    }
 }
 
 /// In memory (tests and UI fixtures: never the Keychain).
@@ -187,12 +253,18 @@ public final class MemorySSHSecretStore: SSHSecretStore, @unchecked Sendable {
         lock.withLock { passwords["\(deviceID)|\(user)"] }
     }
 
-    public func setPassword(_ password: String?, deviceID: String, user: String) {
+    @discardableResult
+    public func setPassword(_ password: String?, deviceID: String, user: String) -> Bool {
         lock.withLock { passwords["\(deviceID)|\(user)"] = password }
+        return true
     }
 
     public func privateKey() -> Curve25519.Signing.PrivateKey? { lock.withLock { key } }
-    public func setPrivateKey(_ key: Curve25519.Signing.PrivateKey?) { lock.withLock { self.key = key } }
+    @discardableResult
+    public func setPrivateKey(_ key: Curve25519.Signing.PrivateKey?) -> Bool {
+        lock.withLock { self.key = key }
+        return true
+    }
 
     public func savedPasswords() -> [(deviceID: String, user: String)] {
         lock.withLock {

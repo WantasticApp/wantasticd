@@ -34,8 +34,16 @@ public enum MacScale {
     public static let peersTableMin: CGFloat = 470
     /// The Peers inspector's minimum width.
     public static let inspectorMin: CGFloat = 370
-    /// The window's minimum content width: sidebar + detail.
-    public static let windowMinWidth: CGFloat = sidebarMin + detailMin + 20
+    /// The window's minimum content width: the detail alone (the sidebar
+    /// hides below `sidebarFits`).
+    public static let windowMinWidth: CGFloat = detailMin + 30
+    /// The narrowest window that shows the sidebar and the detail side by
+    /// side; below it the sidebar is hidden, never squeezed.
+    public static let sidebarFits: CGFloat = sidebarMin + detailMin + 20
+    /// The Devices list: draggable between these widths.
+    public static let deviceListRange: ClosedRange<CGFloat> = 260...460
+    /// The Peers inspector: draggable between these widths.
+    public static let inspectorRange: ClosedRange<CGFloat> = 340...560
 }
 
 /// A titled section: a sentence-case title over an opaque card, with an
@@ -346,5 +354,46 @@ func ltrText(_ text: String) -> some View {
 func copyToPasteboard(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+}
+#endif
+
+#if os(macOS)
+/// A draggable divider between two panes of a plain stack (the Devices
+/// list, the Peers inspector). A split view kept the page wider than the
+/// window after a resize, so the width is a clamped state instead: it never
+/// goes below or above `range`, nor leaves `minOther` for the other pane.
+struct PaneDivider: View {
+    @Binding var width: Double
+    let range: ClosedRange<CGFloat>
+    /// The pane being sized is on the trailing side (the inspector):
+    /// dragging toward the leading edge widens it.
+    var trailing = false
+    @Environment(\.layoutDirection) private var direction
+    @State private var start: Double?
+
+    var body: some View {
+        Divider()
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let origin = start ?? width
+                                if start == nil { start = width }
+                                var delta = Double(value.translation.width)
+                                if direction == .rightToLeft { delta = -delta }
+                                if trailing { delta = -delta }
+                                width = min(max(origin + delta, Double(range.lowerBound)), Double(range.upperBound))
+                            }
+                            .onEnded { _ in start = nil }
+                    )
+                    .accessibilityHidden(true)
+            }
+    }
 }
 #endif

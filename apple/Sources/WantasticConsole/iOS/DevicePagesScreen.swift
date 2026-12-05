@@ -53,7 +53,11 @@ struct DevicePageScreen: View {
     private func openPage(_ ctx: DeviceContext) async {
         guard let peer = detail.peer.value, !peer.publicKey.isEmpty else { return }
         if page?.publicKey != peer.publicKey {
-            page = DevicePageModel(publicKey: peer.publicKey, api: host.deviceAPI(for: session))
+            let model = DevicePageModel(publicKey: peer.publicKey, api: host.deviceAPI(for: session))
+            // The management tabs (settings, data model, backups, RouterOS,
+            // fiber, links, mesh) are shared with the Mac (DEVICE_PARITY.md).
+            model.managementTabs = true
+            page = model
         }
         guard let page else { return }
         await page.load()
@@ -188,7 +192,9 @@ struct DevicePageScreen: View {
         case .firewall: return .heroWarn
         case .information: return .exitOff
         case .tools: return .devices
-        case .settings, .dataModel, .backups, .routeros: return .devices
+        case .settings, .dataModel, .backups: return .devices
+        case .routeros, .fiber, .links: return .relay
+        case .easyMesh, .wantasticMesh: return .exit
         }
     }
 }

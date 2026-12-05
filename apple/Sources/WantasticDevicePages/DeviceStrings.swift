@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 
 /// The device pages', tools' and terminal's strings in the five languages
 /// (MAC_MAIN_WINDOW.md section 12.4). Templates use `{name}` placeholders,
@@ -29,7 +30,8 @@ public struct DeviceStrings: Sendable {
         if here != nil, let ios = catalog?["ios." + key] ?? english?["ios." + key] {
             text = ios
         } else {
-            text = catalog?[key] ?? parityCatalog[language]?[key] ?? english?[key] ?? parityCatalog["en"]?[key] ?? key
+            text = catalog?[key] ?? parityCatalog[language]?[key] ?? parity2Catalog[language]?[key] ?? english?[key]
+                ?? parityCatalog["en"]?[key] ?? parity2Catalog["en"]?[key] ?? key
         }
         if let here { text = text.replacingOccurrences(of: "{here}", with: here) }
         for (name, value) in values {
@@ -50,7 +52,7 @@ public struct DeviceStrings: Sendable {
 
     public func bytes(_ value: Int64?) -> String {
         guard let value else { return "—" }
-        return ltr(value.formatted(.byteCount(style: .binary).locale(locale)))
+        return ltr(ByteText.string(value, locale: locale))
     }
 
     /// Bits per second → "12.4 Mbit/s".
@@ -90,6 +92,13 @@ public struct DeviceStrings: Sendable {
 
     public func tabTitle(_ tab: DeviceTab) -> String { self(tab.titleKey) }
 
+    /// A word for a device-reported value ("online", "api_error"): the
+    /// catalog's when it has one, else the value itself.
+    public func or(_ key: String, _ fallback: String) -> String {
+        let text = self(key)
+        return text == key ? fallback : text
+    }
+
     public func remoteTitle(_ kind: RemoteKind) -> String { self("action." + kind.rawValue) }
 
     /// "SSH to office-gw".
@@ -116,6 +125,12 @@ public struct DeviceStrings: Sendable {
         case .noAddress: return self("tools.noAddress")
         }
     }
+
+    /// The warning beside a direct tool that may run but whose account
+    /// match is unproven; nil when there is nothing to warn about.
+    public func warning(_ access: DirectAccess, account: AccountMatch) -> String? {
+        access == .ok && account == .unknown ? self("tools.accountUnverified") : nil
+    }
 }
 
 let deviceCatalog: [String: [String: String]] = [
@@ -127,6 +142,7 @@ let deviceCatalog: [String: [String: String]] = [
         "header.online": "Online", "header.offline": "Offline",
         "header.shared": "Shared by {owner} · View only",
         "header.lastReported": "Last reported {age}", "header.neverReported": "This device hasn't reported its details yet.",
+        "header.neverReportedRouterOS": "This device hasn't reported its details yet. Here is what RouterOS reports instead.",
         "header.stale": "This device's details are out of date. Last reported {age}.",
         "header.refresh": "Refresh", "header.refreshing": "Asking the device…",
 
@@ -196,6 +212,8 @@ let deviceCatalog: [String: [String: String]] = [
         "tools.unknown": "This device doesn't report its remote access. Check it from this Mac to find SSH, Screen Sharing and Remote Desktop.",
         "tools.connectFirst": "Connect to use remote access.",
         "tools.otherAccount": "This device is in another account than this Mac's VPN ({account}). Switch account to reach it.",
+        "tools.accountUnverified": "Couldn't confirm that this device is in the same account as this Mac's VPN. You can still try; if it's in another account, it won't answer.",
+        "ios.tools.accountUnverified": "Couldn't confirm that this device is in the same account as this {here}'s VPN. You can still try; if it's in another account, it won't answer.",
         "tools.offline": "{device} is offline.", "tools.noAddress": "This device has no VPN address yet.",
         "tools.mayBlock": "Not reachable from this Mac. Access rules or a firewall may block it.",
         "tools.connect": "Connect", "tools.direct": "From this Mac",
@@ -250,6 +268,7 @@ let deviceCatalog: [String: [String: String]] = [
         "term.vpnDown": "The VPN disconnected.", "term.closeTitle": "Close this session?",
         "term.closeBody": "The SSH connection to {target} will end.", "term.closeConfirm": "Close",
         "term.generateKey": "Generate key", "term.copyPublicKey": "Copy public key", "term.importKey": "Import key…",
+        "term.saveFailed": "Couldn't save the password in the Keychain, so you'll be asked again next time. Get help: https://wantastic.app/docs",
         "term.keyNone": "No key yet", "term.keyRSA": "RSA keys aren't supported by the built-in terminal. Use an Ed25519 key.",
         "term.keyEncrypted": "Passphrase-protected keys aren't supported yet. Import an unencrypted Ed25519 key.",
         "term.keyInvalid": "This file isn't an OpenSSH Ed25519 private key.",
@@ -309,6 +328,7 @@ let deviceCatalog: [String: [String: String]] = [
         "header.online": "En ligne", "header.offline": "Hors ligne",
         "header.shared": "Partagé par {owner} · Lecture seule",
         "header.lastReported": "Dernier rapport {age}", "header.neverReported": "Cet appareil n'a pas encore envoyé ses informations.",
+        "header.neverReportedRouterOS": "Cet appareil n'a pas encore envoyé ses informations. Voici ce que RouterOS indique à la place.",
         "header.stale": "Les informations de cet appareil ne sont plus à jour. Dernier rapport {age}.",
         "header.refresh": "Actualiser", "header.refreshing": "Interrogation de l'appareil…",
 
@@ -378,6 +398,8 @@ let deviceCatalog: [String: [String: String]] = [
         "tools.unknown": "Cet appareil n'indique pas ses accès à distance. Vérifiez depuis ce Mac pour trouver SSH, le partage d'écran et le Bureau à distance.",
         "tools.connectFirst": "Connectez-vous pour utiliser l'accès à distance.",
         "tools.otherAccount": "Cet appareil est dans un autre compte que le VPN de ce Mac ({account}). Changez de compte pour l'atteindre.",
+        "tools.accountUnverified": "Impossible de confirmer que cet appareil est dans le même compte que le VPN de ce Mac. Vous pouvez quand même essayer ; s'il est dans un autre compte, il ne répondra pas.",
+        "ios.tools.accountUnverified": "Impossible de confirmer que cet appareil est dans le même compte que le VPN de cet {here}. Vous pouvez quand même essayer ; s'il est dans un autre compte, il ne répondra pas.",
         "tools.offline": "{device} est hors ligne.", "tools.noAddress": "Cet appareil n'a pas encore d'adresse VPN.",
         "tools.mayBlock": "Injoignable depuis ce Mac. Des règles d'accès ou un pare-feu peuvent le bloquer.",
         "tools.connect": "Se connecter", "tools.direct": "Depuis ce Mac",
@@ -432,6 +454,7 @@ let deviceCatalog: [String: [String: String]] = [
         "term.vpnDown": "Le VPN s'est déconnecté.", "term.closeTitle": "Fermer cette session ?",
         "term.closeBody": "La connexion SSH à {target} va se terminer.", "term.closeConfirm": "Fermer",
         "term.generateKey": "Générer une clé", "term.copyPublicKey": "Copier la clé publique", "term.importKey": "Importer une clé…",
+        "term.saveFailed": "Impossible d'enregistrer le mot de passe dans le trousseau ; il vous sera redemandé la prochaine fois. Aide : https://wantastic.app/docs",
         "term.keyNone": "Pas encore de clé", "term.keyRSA": "Les clés RSA ne sont pas prises en charge par le terminal intégré. Utilisez une clé Ed25519.",
         "term.keyEncrypted": "Les clés protégées par une phrase secrète ne sont pas encore prises en charge. Importez une clé Ed25519 non chiffrée.",
         "term.keyInvalid": "Ce fichier n'est pas une clé privée OpenSSH Ed25519.",
@@ -491,6 +514,7 @@ let deviceCatalog: [String: [String: String]] = [
         "header.online": "متصل", "header.offline": "غير متصل",
         "header.shared": "مشارَك من {owner} · للعرض فقط",
         "header.lastReported": "آخر تقرير {age}", "header.neverReported": "لم يرسل هذا الجهاز بياناته بعد.",
+        "header.neverReportedRouterOS": "لم يرسل هذا الجهاز بياناته بعد. إليك ما يعرضه RouterOS بدلًا من ذلك.",
         "header.stale": "بيانات هذا الجهاز قديمة. آخر تقرير {age}.",
         "header.refresh": "تحديث", "header.refreshing": "جارٍ سؤال الجهاز…",
 
@@ -560,6 +584,8 @@ let deviceCatalog: [String: [String: String]] = [
         "tools.unknown": "لا يبلغ هذا الجهاز عن الوصول عن بُعد. افحصه من هذا الـ Mac للعثور على SSH ومشاركة الشاشة وسطح المكتب البعيد.",
         "tools.connectFirst": "اتصل لاستخدام الوصول عن بُعد.",
         "tools.otherAccount": "هذا الجهاز في حساب غير حساب VPN على هذا الـ Mac ({account}). بدّل الحساب للوصول إليه.",
+        "tools.accountUnverified": "تعذّر التأكد من أن هذا الجهاز في نفس حساب VPN على هذا الـ Mac. يمكنك المحاولة على أي حال؛ إن كان في حساب آخر فلن يستجيب.",
+        "ios.tools.accountUnverified": "تعذّر التأكد من أن هذا الجهاز في نفس حساب VPN على هذا الـ {here}. يمكنك المحاولة على أي حال؛ إن كان في حساب آخر فلن يستجيب.",
         "tools.offline": "{device} غير متصل.", "tools.noAddress": "ليس لهذا الجهاز عنوان VPN بعد.",
         "tools.mayBlock": "لا يمكن الوصول إليه من هذا الـ Mac. قد تحجبه قواعد الوصول أو جدار حماية.",
         "tools.connect": "اتصال", "tools.direct": "من هذا الـ Mac",
@@ -614,6 +640,7 @@ let deviceCatalog: [String: [String: String]] = [
         "term.vpnDown": "انقطع اتصال VPN.", "term.closeTitle": "إغلاق هذه الجلسة؟",
         "term.closeBody": "سينتهي اتصال SSH بـ {target}.", "term.closeConfirm": "إغلاق",
         "term.generateKey": "إنشاء مفتاح", "term.copyPublicKey": "نسخ المفتاح العام", "term.importKey": "استيراد مفتاح…",
+        "term.saveFailed": "تعذّر حفظ كلمة المرور في سلسلة المفاتيح، لذا ستُطلب منك مجددًا في المرة القادمة. مساعدة: https://wantastic.app/docs",
         "term.keyNone": "لا يوجد مفتاح بعد", "term.keyRSA": "لا تدعم الطرفية المدمجة مفاتيح RSA. استخدم مفتاح Ed25519.",
         "term.keyEncrypted": "المفاتيح المحمية بعبارة مرور غير مدعومة بعد. استورد مفتاح Ed25519 غير مشفّر.",
         "term.keyInvalid": "هذا الملف ليس مفتاحًا خاصًا من نوع OpenSSH Ed25519.",
@@ -673,6 +700,7 @@ let deviceCatalog: [String: [String: String]] = [
         "header.online": "En línea", "header.offline": "Sin conexión",
         "header.shared": "Compartido por {owner} · Solo lectura",
         "header.lastReported": "Último informe {age}", "header.neverReported": "Este dispositivo aún no ha enviado sus datos.",
+        "header.neverReportedRouterOS": "Este dispositivo aún no ha enviado sus datos. Esto es lo que informa RouterOS en su lugar.",
         "header.stale": "Los datos de este dispositivo están desactualizados. Último informe {age}.",
         "header.refresh": "Actualizar", "header.refreshing": "Consultando el dispositivo…",
 
@@ -742,6 +770,8 @@ let deviceCatalog: [String: [String: String]] = [
         "tools.unknown": "Este dispositivo no informa su acceso remoto. Compruébalo desde este Mac para encontrar SSH, Compartir pantalla y Escritorio remoto.",
         "tools.connectFirst": "Conéctate para usar el acceso remoto.",
         "tools.otherAccount": "Este dispositivo está en otra cuenta distinta de la VPN de este Mac ({account}). Cambia de cuenta para llegar a él.",
+        "tools.accountUnverified": "No se pudo confirmar que este dispositivo esté en la misma cuenta que la VPN de este Mac. Puedes intentarlo igualmente; si está en otra cuenta, no responderá.",
+        "ios.tools.accountUnverified": "No se pudo confirmar que este dispositivo esté en la misma cuenta que la VPN de este {here}. Puedes intentarlo igualmente; si está en otra cuenta, no responderá.",
         "tools.offline": "{device} está sin conexión.", "tools.noAddress": "Este dispositivo aún no tiene dirección VPN.",
         "tools.mayBlock": "No se puede llegar desde este Mac. Las reglas de acceso o un cortafuegos pueden bloquearlo.",
         "tools.connect": "Conectar", "tools.direct": "Desde este Mac",
@@ -796,6 +826,7 @@ let deviceCatalog: [String: [String: String]] = [
         "term.vpnDown": "La VPN se desconectó.", "term.closeTitle": "¿Cerrar esta sesión?",
         "term.closeBody": "La conexión SSH con {target} terminará.", "term.closeConfirm": "Cerrar",
         "term.generateKey": "Generar clave", "term.copyPublicKey": "Copiar clave pública", "term.importKey": "Importar clave…",
+        "term.saveFailed": "No se pudo guardar la contraseña en el llavero, así que se te pedirá de nuevo la próxima vez. Ayuda: https://wantastic.app/docs",
         "term.keyNone": "Aún no hay clave", "term.keyRSA": "La terminal integrada no admite claves RSA. Usa una clave Ed25519.",
         "term.keyEncrypted": "Aún no se admiten claves protegidas con frase de contraseña. Importa una clave Ed25519 sin cifrar.",
         "term.keyInvalid": "Este archivo no es una clave privada OpenSSH Ed25519.",
@@ -855,6 +886,7 @@ let deviceCatalog: [String: [String: String]] = [
         "header.online": "Online", "header.offline": "Offline",
         "header.shared": "Geteilt von {owner} · Nur Ansicht",
         "header.lastReported": "Zuletzt gemeldet {age}", "header.neverReported": "Dieses Gerät hat seine Daten noch nicht gemeldet.",
+        "header.neverReportedRouterOS": "Dieses Gerät hat seine Daten noch nicht gemeldet. Stattdessen siehst du, was RouterOS meldet.",
         "header.stale": "Die Daten dieses Geräts sind veraltet. Zuletzt gemeldet {age}.",
         "header.refresh": "Aktualisieren", "header.refreshing": "Gerät wird abgefragt …",
 
@@ -924,6 +956,8 @@ let deviceCatalog: [String: [String: String]] = [
         "tools.unknown": "Dieses Gerät meldet seinen Fernzugriff nicht. Prüfe es von diesem Mac aus, um SSH, Bildschirmfreigabe und Remotedesktop zu finden.",
         "tools.connectFirst": "Verbinde dich, um den Fernzugriff zu nutzen.",
         "tools.otherAccount": "Dieses Gerät gehört zu einem anderen Konto als das VPN dieses Macs ({account}). Wechsle das Konto, um es zu erreichen.",
+        "tools.accountUnverified": "Es ließ sich nicht bestätigen, dass dieses Gerät im selben Konto ist wie das VPN dieses Macs. Du kannst es trotzdem versuchen; liegt es in einem anderen Konto, antwortet es nicht.",
+        "ios.tools.accountUnverified": "Es ließ sich nicht bestätigen, dass dieses Gerät im selben Konto ist wie das VPN dieses {here}. Du kannst es trotzdem versuchen; liegt es in einem anderen Konto, antwortet es nicht.",
         "tools.offline": "{device} ist offline.", "tools.noAddress": "Dieses Gerät hat noch keine VPN-Adresse.",
         "tools.mayBlock": "Von diesem Mac aus nicht erreichbar. Zugriffsregeln oder eine Firewall blockieren es möglicherweise.",
         "tools.connect": "Verbinden", "tools.direct": "Von diesem Mac",
@@ -978,6 +1012,7 @@ let deviceCatalog: [String: [String: String]] = [
         "term.vpnDown": "Das VPN wurde getrennt.", "term.closeTitle": "Diese Sitzung schließen?",
         "term.closeBody": "Die SSH-Verbindung zu {target} wird beendet.", "term.closeConfirm": "Schließen",
         "term.generateKey": "Schlüssel erzeugen", "term.copyPublicKey": "Öffentlichen Schlüssel kopieren", "term.importKey": "Schlüssel importieren …",
+        "term.saveFailed": "Das Passwort konnte nicht im Schlüsselbund gesichert werden; du wirst beim nächsten Mal erneut gefragt. Hilfe: https://wantastic.app/docs",
         "term.keyNone": "Noch kein Schlüssel", "term.keyRSA": "RSA-Schlüssel werden vom integrierten Terminal nicht unterstützt. Verwende einen Ed25519-Schlüssel.",
         "term.keyEncrypted": "Schlüssel mit Passphrase werden noch nicht unterstützt. Importiere einen unverschlüsselten Ed25519-Schlüssel.",
         "term.keyInvalid": "Diese Datei ist kein privater OpenSSH-Ed25519-Schlüssel.",

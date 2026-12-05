@@ -11,6 +11,9 @@ public enum DeviceTab: String, Sendable, CaseIterable, Identifiable, Hashable {
     /// data model, backups, and the RouterOS API workspace. The Mac shows
     /// them (`DevicePageModel.managementTabs`); iOS does not yet.
     case settings, dataModel, backups, routeros
+    /// Round 2 (DEVICE_PARITY.md): the Fiber tab (OLT or ONU), wireless
+    /// links, EasyMesh and a read-only WantasticMesh view.
+    case fiber, links, easyMesh, wantasticMesh
 
     public var id: String { rawValue }
 
@@ -31,6 +34,10 @@ public enum DeviceTab: String, Sendable, CaseIterable, Identifiable, Hashable {
         case .dataModel: return "list.bullet.indent"
         case .backups: return "clock.arrow.circlepath"
         case .routeros: return "cylinder.split.1x2"
+        case .fiber: return "cable.connector.horizontal"
+        case .links: return "antenna.radiowaves.left.and.right.circle"
+        case .easyMesh: return "point.3.filled.connected.trianglepath.dotted"
+        case .wantasticMesh: return "circle.hexagongrid"
         }
     }
 
@@ -53,6 +60,12 @@ public struct DeviceData: Sendable, Equatable {
     public var settings = WUSPSettings()
     /// Device-recorded Wi-Fi history (charts on the Wi-Fi tab).
     public var wifiHistory = WiFiHistoryRows()
+    /// Per-client Wi-Fi metrics (Wi-Fi tab).
+    public var wifiStations: [WiFiStationMetrics] = []
+    public var olt: OLTOverview?
+    public var onu: ONUOverview?
+    public var easyMesh: EasyMeshState?
+    public var mesh: WMeshState?
     public var fieldCount = 0
 
     public init() {}
@@ -71,6 +84,13 @@ public struct DeviceData: Sendable, Equatable {
         d.remote = RemoteAccessReport.from(s)
         d.settings = .from(s)
         d.wifiHistory = .from(s)
+        d.wifiStations = WiFiStationMetrics.list(s)
+        d.olt = OLTOverview.from(s).flatMap { $0.isPresent ? $0 : nil }
+        d.onu = d.olt == nil ? ONUOverview.from(s).flatMap { $0.isPresent ? $0 : nil } : nil
+        d.mesh = WMeshState.from(s).flatMap { $0.installed ? $0 : nil }
+        // While wmeshd runs the mesh, EasyMesh is not the control plane.
+        let meshActive = d.mesh.map { $0.installed && $0.enabled } ?? false
+        d.easyMesh = EasyMeshState.present(s) && !meshActive ? EasyMeshState.from(s) : nil
         d.fieldCount = s.count
         return d
     }
@@ -87,7 +107,7 @@ public enum DeviceTabCatalog {
     public static func tabs(_ data: DeviceData?, stale: Bool, management: Bool = false, routerOS: Bool = false) -> [DeviceTab] {
         guard let data, !stale, data.fieldCount > 0 || !management else {
             guard management else { return [.overview, .information, .tools] }
-            return [.overview] + (routerOS ? [.routeros] : []) + [.backups, .information, .tools]
+            return [.overview] + (routerOS ? [.routeros, .links] : []) + [.backups, .information, .tools]
         }
         var tabs: [DeviceTab] = [.overview]
         if !data.interfaces.isEmpty { tabs.append(.interfaces) }
@@ -99,7 +119,13 @@ public enum DeviceTabCatalog {
         if !data.routes.isEmpty { tabs.append(.routes) }
         if data.dns.isPresent { tabs.append(.dns) }
         if management {
-            if !data.settings.isEmpty { tabs.append(.settings) }
+            // The web's order: Fiber, then the mesh tabs (DeviceWusp.svelte).
+            if data.olt != nil || data.onu != nil { tabs.append(.fiber) }
+            if data.mesh != nil { tabs.append(.wantasticMesh) }
+            if data.easyMesh != nil { tabs.append(.easyMesh) }
+            // Wireless links: any device with Wi-Fi, or a RouterOS workspace.
+            if !data.wifi.isEmpty || routerOS { tabs.append(.links) }
+            if !data.settings.isEmpty || data.olt != nil || data.onu != nil || data.users.isPresent { tabs.append(.settings) }
             tabs += [.dataModel, .backups]
         }
         tabs += [.information, .tools]
@@ -185,6 +211,9 @@ public final class DevicePageModel {
     public private(set) var syncing = false
     public private(set) var error: String?
     public private(set) var loadedAt: Date?
+    /// Bumped whenever the shown snapshot changes (a read or an accepted
+    /// write): views key expensive derived work on it.
+    public private(set) var revision = 0
     public var selectedTab: DeviceTab = .overview
     /// Show the management tabs (settings, data model, backups, RouterOS).
     public var managementTabs = false
@@ -193,7 +222,10 @@ public final class DevicePageModel {
     public private(set) var writeNotice: String?
     @ObservationIgnored private var writeTail: Task<Void, Never>?
     @ObservationIgnored private var accessLoaded = false
-    @ObservationIgnored private var supportedDM: [WUSPSupportedDMEntry] = []
+    /// The supported data model (GetSupportedDM), once read: access flags
+    /// and the Data model tab's objects.
+    public private(set) var supportedDM: [WUSPSupportedDMEntry] = []
+    public private(set) var loadingSupportedDM = false
     /// After a write the device didn't acknowledge, read the paths back after
     /// these delays and settle on the device's values (the web's
     /// confirmSetFromDevice). Bounded: three reads, then stop.
@@ -272,6 +304,7 @@ public final class DevicePageModel {
         self.state = state
         self.data = data ?? DeviceData()
         loadedAt = Date()
+        revision &+= 1
         if let state, let data { cache.put(publicKey, state, data) }
     }
 
@@ -382,6 +415,18 @@ public final class DevicePageModel {
         await applyLocal { $0 = $0.mergingAccess(entries) }
     }
 
+    /// The Data model tab's objects and not-reported values: one
+    /// GetSupportedDM when the tab opens (or Refresh), as the web does.
+    public func loadSupportedDM(force: Bool = false) async {
+        guard !publicKey.isEmpty, !loadingSupportedDM, force || supportedDM.isEmpty, state != nil else { return }
+        loadingSupportedDM = true
+        defer { loadingSupportedDM = false }
+        guard let entries = try? await api.wuspSupportedDM(peerID: publicKey), !entries.isEmpty else { return }
+        accessLoaded = true
+        supportedDM = entries
+        await applyLocal { $0 = $0.mergingAccess(entries) }
+    }
+
     /// The last read-back started for a pending write (tests await it).
     @ObservationIgnored public private(set) var confirmTask: Task<Void, Never>?
 
@@ -430,6 +475,7 @@ public final class DevicePageModel {
         let data = await Task.detached(priority: .userInitiated) { DeviceData.from(snapshot) }.value
         state = next
         self.data = data
+        revision &+= 1
         cache.put(publicKey, next, data)
     }
 

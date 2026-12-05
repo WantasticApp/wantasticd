@@ -53,7 +53,7 @@ public struct ConsoleStrings: Sendable {
     // MARK: Formatting
 
     public func bytes(_ count: Int64) -> String {
-        ltr(count.formatted(.byteCount(style: .binary).locale(locale)))
+        ltr(ByteText.string(count, locale: locale))
     }
 
     public func date(_ date: Date) -> String {

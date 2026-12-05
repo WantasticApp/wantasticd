@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import os
 import WantasticConsoleAPI
+import WantasticDevicePages
 import WantasticKit
 
 /// What the console window needs from the app around it.
@@ -100,6 +101,17 @@ public final class ConsoleSession {
     @ObservationIgnored private var pumps: [Task<Void, Never>] = []
     @ObservationIgnored private var token: String?
     @ObservationIgnored private let logger = Logger(subsystem: AppIdentity.appBundleID, category: "console")
+
+    /// The portal session the console signed in with (the backup
+    /// downloads send it, as the web's cookie).
+    public var sessionToken: String? { token }
+
+    /// Backup file downloads over HTTP with this session (DEVICE_PARITY.md).
+    public var snapshotDownloads: SnapshotDownloadClient {
+        SnapshotDownloadClient(endpoints: services.endpoints) { [weak self] in
+            await MainActor.run { self?.sessionToken }
+        }
+    }
 
     public init(services: ConsoleServices, strings: ConsoleStrings, host: (any ConsoleHost)? = nil) {
         self.services = services

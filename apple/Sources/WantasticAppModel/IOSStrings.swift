@@ -1,4 +1,5 @@
 import Foundation
+import WantasticKit
 import WantasticTray
 
 /// The iPhone/iPad app's own text (IOSCatalog.swift) in the tray's five
@@ -77,7 +78,7 @@ public struct IOSStrings: Sendable {
 
     /// Bytes as "1.2 MB" in the app's language.
     public func bytes(_ count: UInt64) -> String {
-        ltr(Int64(clamping: count).formatted(.byteCount(style: .binary).locale(Locale(identifier: language))))
+        ltr(ByteText.string(count, locale: Locale(identifier: language)))
     }
 
     /// "2 min ago" in the app's language (`narrow`: the shortest form, for

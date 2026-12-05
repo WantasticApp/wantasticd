@@ -531,6 +531,9 @@ struct AccessControlPage: View {
     @State private var error: String?
     @State private var loading = false
     @State private var toggleState = ActionState()
+    /// A rule switch waiting for confirmation: it changes access across the
+    /// whole network at once.
+    @State private var confirming: (rule: AccessRule, on: Bool)?
 
     var body: some View {
         let m = model.mac
@@ -545,6 +548,7 @@ struct AccessControlPage: View {
                 }
                 if let settings {
                     enforcement(settings)
+                    ReachMatrixCard(model: model, settings: settings)
                     rulesCard(settings)
                     AccessTestCard(model: model)
                     groupsCard
@@ -559,6 +563,24 @@ struct AccessControlPage: View {
         }
         .navigationTitle(model.mac("sidebar.access"))
         .task { if settings == nil { await load() } }
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            titleVisibility: .visible) {
+            if let c = confirming {
+                Button(c.on ? m("access.turnOn") : m("access.turnOff"), role: c.on ? nil : .destructive) {
+                    confirming = nil
+                    setRule(c.rule, c.on)
+                }
+                Button(model.consoleStrings("common.cancel"), role: .cancel) { confirming = nil }
+            }
+        } message: {
+            Text(m("access.confirmBody"))
+        }
+    }
+
+    private var confirmTitle: String {
+        guard let c = confirming else { return "" }
+        let name = c.rule.name.isEmpty ? model.mac("access.unnamed") : c.rule.name
+        return model.mac(c.on ? "access.confirmOnTitle" : "access.confirmOffTitle", ["rule": name])
     }
 
     private func load() async {
@@ -644,12 +666,16 @@ struct AccessControlPage: View {
                 Text(rule.protocolText ?? m("access.anyTraffic")).font(.caption.monospaced()).foregroundStyle(WTColor.textSecondary)
             }
             Spacer()
-            Toggle("", isOn: Binding(get: { rule.enabled }, set: { on in setRule(rule, on) }))
+            let title = rule.name.isEmpty ? m("access.unnamed") : rule.name
+            // Asks first: a rule switch changes access network-wide.
+            Toggle(title, isOn: Binding(get: { rule.enabled }, set: { on in confirming = (rule, on) }))
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .disabled(!canEdit || toggleState.busy)
                 .help(rule.enabled ? m("access.on") : m("access.off"))
+                .accessibilityLabel(title)
+                .accessibilityValue(rule.enabled ? m("access.on") : m("access.off"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

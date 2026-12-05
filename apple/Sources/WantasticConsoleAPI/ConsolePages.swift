@@ -298,6 +298,9 @@ public struct ACLSettings: Sendable, Equatable, Decodable {
     public var canChangeEnforcement: Bool
     public var fullNetwork: Bool
     public var overLimit: Bool
+    /// The account whose devices the matrix covers (shared devices are
+    /// left out).
+    public var accountId: String = ""
 
     public init(enforce: Bool = false, canEdit: Bool = false, canChangeEnforcement: Bool = false, fullNetwork: Bool = true,
                 overLimit: Bool = false) {
@@ -315,9 +318,10 @@ public struct ACLSettings: Sendable, Equatable, Decodable {
         canChangeEnforcement = c.lenient(.canChangeEnforcement, false)
         fullNetwork = c.lenient(.fullNetwork, true)
         overLimit = c.lenient(.overLimit, false)
+        accountId = c.lenient(.accountId, "")
     }
 
-    private enum CodingKeys: String, CodingKey { case enforce, canEdit, canChangeEnforcement, fullNetwork, overLimit }
+    private enum CodingKeys: String, CodingKey { case enforce, canEdit, canChangeEnforcement, fullNetwork, overLimit, accountId }
 }
 
 /// A device group (`ListTenantPeerGroups`).
@@ -506,6 +510,21 @@ public protocol ConsolePagesAPI: Sendable {
     func rules() async throws -> [AccessRule]
     func setRule(id: String, enabled: Bool) async throws
     func checkAccess(from source: String, to destination: String, protocolNumber: Int, port: String) async throws -> AccessCheck
+    /// The reach matrix for traffic (0 any, 1 ICMP, 6 TCP, 17 UDP; port for
+    /// TCP and UDP only).
+    func accessMatrix(protocolNumber: Int, port: Int) async throws -> AccessMatrix
+    /// One cell of the matrix: may `source` reach `destination`.
+    func setPairAccess(from source: String, to destination: String, allow: Bool, protocolNumber: Int,
+                       port: Int) async throws -> PairAccessResult
+    func updateProfile(fullName: String, phone: String, company: String, language: String) async throws
+    func alertRecipients() async throws -> AlertRecipients
+    func setAlertRecipients(_ emails: [String]) async throws -> AlertRecipients
+    func enrollmentTokens(tenantID: String) async throws -> [EnrollmentToken]
+    func createEnrollmentToken(tenantID: String, name: String, expiresInDays: Int, maxUses: Int) async throws -> EnrollmentToken
+    func deleteEnrollmentToken(tenantID: String, id: String) async throws
+    func passkeys() async throws -> [PasskeyInfo]
+    func renamePasskey(id: String, name: String) async throws
+    func deletePasskey(id: String) async throws
 }
 
 /// The live pages over any console call (`service, method, JSON body`).
@@ -597,6 +616,62 @@ public struct LiveConsolePagesAPI: ConsolePagesAPI {
             "protocol": protocolNumber, "dest_port": port,
         ]))
     }
+
+    public func accessMatrix(protocolNumber: Int, port: Int) async throws -> AccessMatrix {
+        try decode(AccessMatrix.self, try await send("GetTenantAccessMatrix", [
+            "tenant_id": "", "protocol": protocolNumber, "port": port,
+        ]))
+    }
+
+    public func setPairAccess(from source: String, to destination: String, allow: Bool, protocolNumber: Int,
+                              port: Int) async throws -> PairAccessResult {
+        try decode(PairAccessResult.self, try await send("SetTenantPairAccess", [
+            "tenant_id": "", "source_peer_id": source, "dest_peer_id": destination, "allow": allow,
+            "protocol": protocolNumber, "port": port,
+        ]))
+    }
+
+    public func updateProfile(fullName: String, phone: String, company: String, language: String) async throws {
+        var body: [String: Any] = ["tenant_id": "", "full_name": fullName, "phone": phone, "company": company]
+        if !language.isEmpty { body["preferred_language"] = language }
+        try await action("UpdateTenantProfile", body)
+    }
+
+    public func alertRecipients() async throws -> AlertRecipients {
+        try decode(AlertReply.self, try await send("GetAlertRecipients", ["tenant_id": ""])).value
+    }
+
+    public func setAlertRecipients(_ emails: [String]) async throws -> AlertRecipients {
+        try decode(AlertReply.self, try await send("SetAlertRecipients", ["tenant_id": "", "emails": emails])).value
+    }
+
+    public func enrollmentTokens(tenantID: String) async throws -> [EnrollmentToken] {
+        try decode(TokenList.self, try await send("ListEnrollmentTokens", ["tenant_id": tenantID])).tokens
+    }
+
+    public func createEnrollmentToken(tenantID: String, name: String, expiresInDays: Int, maxUses: Int) async throws -> EnrollmentToken {
+        let reply = try decode(TokenReply.self, try await send("CreateEnrollmentToken", [
+            "tenant_id": tenantID, "name": name, "expires_in_days": expiresInDays, "max_uses": maxUses,
+        ]))
+        guard let token = reply.token else { throw ConsoleError.badReply }
+        return token
+    }
+
+    public func deleteEnrollmentToken(tenantID: String, id: String) async throws {
+        try await action("DeleteEnrollmentToken", ["tenant_id": tenantID, "token_id": id])
+    }
+
+    public func passkeys() async throws -> [PasskeyInfo] {
+        try decode(PasskeyList.self, try await send("ListPasskeys", ["tenant_id": ""])).passkeys
+    }
+
+    public func renamePasskey(id: String, name: String) async throws {
+        _ = try await send("RenamePasskey", ["tenant_id": "", "id": id, "name": name.trimmingCharacters(in: .whitespaces)])
+    }
+
+    public func deletePasskey(id: String) async throws {
+        try await action("DeletePasskey", ["tenant_id": "", "id": id])
+    }
 }
 
 // MARK: - Presentation helpers (pure, tested)
@@ -667,14 +742,37 @@ public enum AccountDisplayName {
         return Int(t.dropFirst(8)) != nil
     }
 
+    /// The hub's generated overlay name ("tenant-e2322aa9"): an ID, never a
+    /// name to show.
+    public static func isGenerated(_ name: String) -> Bool {
+        let t = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard t.hasPrefix("tenant-") else { return false }
+        let rest = t.dropFirst(7)
+        return rest.count >= 6 && rest.allSatisfy { $0.isHexDigit || $0 == "-" }
+    }
+
+    /// A name worth showing: not empty, not "Account N", not "tenant-…".
+    public static func isHuman(_ name: String) -> Bool { !isDefault(name) && !isGenerated(name) }
+
+    /// The name of the VPN's account: the core's own when a person chose it,
+    /// else the console account's name, its owner's name or email (when this
+    /// Mac is in that account), else the core's "Account N". Never the
+    /// tenant ID.
     public static func resolve(coreName: String?, console: AccountInfo?, thisMacInConsoleAccount: Bool) -> String? {
-        if let coreName, !isDefault(coreName) { return coreName }
-        if thisMacInConsoleAccount, let console {
-            for candidate in [console.accountName, console.fullName, console.email] where !candidate.isEmpty {
-                return candidate
-            }
+        if let coreName, isHuman(coreName) { return coreName.trimmingCharacters(in: .whitespaces) }
+        if thisMacInConsoleAccount, let console, let name = consoleName(console) { return name }
+        if let coreName, isDefault(coreName), !coreName.trimmingCharacters(in: .whitespaces).isEmpty { return coreName }
+        return nil
+    }
+
+    /// The console account's display name: its own name unless generated,
+    /// else the owner's full name, else the email.
+    public static func consoleName(_ console: AccountInfo) -> String? {
+        for candidate in [console.accountName, console.fullName, console.email, console.ownEmail]
+        where !candidate.isEmpty && isHuman(candidate) {
+            return candidate
         }
-        return coreName
+        return nil
     }
 }
 

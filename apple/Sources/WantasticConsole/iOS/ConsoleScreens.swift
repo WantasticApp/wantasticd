@@ -21,37 +21,44 @@ struct OverviewScreen: View {
     var body: some View {
         LoadableContent(data: store.summary, retry: { await store.refresh() }) { summary in
             List {
-                Section { StaleBanner(data: store.summary) }
-                thisDevice
+                if store.summary.fromCache || store.summary.error != nil {
+                    Section { StaleBanner(data: store.summary) }
+                }
                 Section {
-                    LabeledContent(s("overview.devices"),
-                                   value: s("overview.devicesValue", ["online": "\(summary.peersOnline)", "total": "\(summary.peersTotal)"]))
+                    thisDevice
+                    ConsoleSummaryTiles(summary: summary, loading: false)
+                        .dashboardRow(bottom: WTSpace.xs)
+                }
+                Section {
+                    uptime(summary.uptime)
                     LabeledContent(s("overview.traffic"),
                                    value: s("overview.trafficValue", ["rx": s.bytes(summary.bytesRx), "tx": s.bytes(summary.bytesTx)]))
-                    uptime(summary.uptime)
                     LabeledContent(s("overview.plan"), value: plan(summary.subscription))
                 }
+                .font(WTType.body)
                 Section(s("overview.activity")) {
                     if summary.activity.isEmpty {
-                        Text(s("overview.activityNone")).foregroundStyle(.secondary)
+                        Text(s("overview.activityNone")).foregroundStyle(WTColor.textSecondary)
                     }
                     ForEach(summary.activity) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(item.title)
-                                Spacer()
-                                if let at = item.timestamp {
-                                    Text(s.relative(at)).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: WTSpace.m) {
+                            WTIconCircle(Self.activitySymbol(item.type), tint: Self.activityTint(item.type))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title).font(WTType.rowTitle).lineLimit(2)
+                                if !item.subtitle.isEmpty {
+                                    Text(item.subtitle).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary)
                                 }
                             }
-                            if !item.subtitle.isEmpty {
-                                Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: WTSpace.s)
+                            if let at = item.timestamp {
+                                Text(s.relative(at)).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary)
                             }
                         }
                         .accessibilityElement(children: .combine)
                     }
                 }
             }
+            .listStyle(.insetGrouped)
             .denseList()
             .refreshable { await store.refresh() }
         }
@@ -59,26 +66,52 @@ struct OverviewScreen: View {
         .task(id: session.refreshToken) { await store.run() }
     }
 
+    static func activitySymbol(_ type: String) -> String {
+        switch type {
+        case "ssh": return "terminal.fill"
+        case "winbox": return "macwindow"
+        case "login": return "person.badge.key.fill"
+        default: return "clock.fill"
+        }
+    }
+
+    static func activityTint(_ type: String) -> WTTint {
+        switch type {
+        case "ssh": return .devices
+        case "winbox": return .relay
+        case "login": return .exit
+        default: return .exitOff
+        }
+    }
+
+    /// "This iPhone": name, IP and an online word with its dot (never colour alone).
     @ViewBuilder private var thisDevice: some View {
         switch store.thisMac {
         case .inAccount(let peer):
-            Section(s("overview.thisMac")) {
-                Button {
-                    showDevice(peer.id)
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(peer.displayName).font(.callout.weight(.semibold)).foregroundStyle(.primary)
-                            Text(s.ltr(peer.assignedIp)).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(.footnote)
+            Button {
+                showDevice(peer.id)
+            } label: {
+                HStack(spacing: WTSpace.m) {
+                    WTIconCircle("iphone", tint: peer.isOnline ? .direct : .exitOff, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s("overview.thisMac")).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary)
+                        Text(peer.displayName).font(WTType.cardTitle).foregroundStyle(.primary)
+                        Text(s.ltr(peer.assignedIp)).font(WTType.rowDetail.monospaced()).foregroundStyle(WTColor.textSecondary)
                     }
+                    Spacer(minLength: WTSpace.s)
+                    PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(WTType.rowDetail)
                 }
-                .accessibilityHint(s("overview.thisMacShow"))
+                .wtCard()
             }
+            .buttonStyle(.plain)
+            .accessibilityHint(s("overview.thisMacShow"))
+            .dashboardRow(bottom: WTSpace.m)
         case .otherAccount:
-            Section { Label(s("overview.thisMacOther"), systemImage: "iphone").foregroundStyle(.secondary) }
+            Label(s("overview.thisMacOther"), systemImage: "iphone")
+                .font(WTType.body)
+                .foregroundStyle(WTColor.textSecondary)
+                .wtCard()
+                .dashboardRow(bottom: WTSpace.m)
         case .unknown:
             EmptyView()
         }
@@ -112,6 +145,7 @@ struct DevicesScreen: View {
     /// 0 name, 1 status, 2 last seen.
     @State private var sortKey = 0
     @Environment(\.consoleStrings) private var s
+    @Environment(\.openURL) private var openURL
 
     init(session: ConsoleSession) {
         self.session = session
@@ -147,6 +181,7 @@ struct DevicesScreen: View {
                         }
                 }
             }
+            .listStyle(.insetGrouped)
             .denseList()
             .refreshable { await store.refresh() }
         }
@@ -163,6 +198,7 @@ struct DevicesScreen: View {
                 } label: {
                     Label(s("devices.col.name"), systemImage: "arrow.up.arrow.down")
                 }
+                .accessibilityIdentifier("devicesSort")
             }
         }
         .task(id: session.refreshToken) { await store.run() }
@@ -185,6 +221,7 @@ struct DevicesScreen: View {
         }
         .alert(store.actionError ?? "", isPresented: Binding(get: { store.actionError != nil },
                                                              set: { if !$0 { store.actionError = nil } })) {
+            Button(s("common.getHelp")) { openURL(WTHelp.docsURL) }
             Button(s("common.close"), role: .cancel) {}
         }
     }
@@ -205,28 +242,39 @@ struct DeviceRow: View {
     @Environment(\.consoleStrings) private var s
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(peer.displayName).font(.callout.weight(.semibold))
-                if thisDevice {
-                    Text(s("devices.thisMac"))
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.tint.opacity(0.15), in: Capsule())
+        HStack(spacing: WTSpace.m) {
+            WTIconCircle(Self.symbol(peer), tint: peer.isOnline ? .direct : .exitOff)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: WTSpace.s) {
+                    Text(peer.displayName).font(WTType.rowTitle).lineLimit(1).truncationMode(.middle)
+                    if thisDevice {
+                        Text(s("devices.thisMac"))
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(WTTint.exit.top.opacity(0.12), in: Capsule())
+                    }
                 }
+                Text(detail).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary).lineLimit(2)
             }
-            PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen).font(.footnote)
-            HStack {
-                if !peer.assignedIp.isEmpty {
-                    Text(s.ltr(peer.assignedIp)).font(.caption.monospaced())
-                }
-                let os = peer.fingerprint?.summary.isEmpty == false ? peer.fingerprint!.summary : peer.deviceFamily
-                if !os.isEmpty { Text(os).font(.caption) }
-            }
-            .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// "10.255.0.6 · macOS · Online" (the status as a word, not colour alone).
+    private var detail: String {
+        let os = peer.fingerprint?.summary.isEmpty == false ? peer.fingerprint!.summary : peer.deviceFamily
+        return [peer.assignedIp.isEmpty ? nil : s.ltr(peer.assignedIp), os.isEmpty ? nil : os,
+                s.presence(online: peer.isOnline, lastSeen: peer.lastSeen)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func symbol(_ peer: Peer) -> String {
+        let family = (peer.deviceFamily + " " + (peer.fingerprint?.summary ?? "")).lowercased()
+        if family.contains("ios") || family.contains("iphone") || family.contains("android") { return "iphone" }
+        if family.contains("router") || family.contains("mikrotik") || family.contains("openwrt") { return "wifi.router.fill" }
+        if family.contains("linux") || family.contains("server") { return "server.rack" }
+        return "laptopcomputer"
     }
 }
 
@@ -254,6 +302,7 @@ struct DeviceDetailScreen: View {
     @State private var newName = ""
     @State private var removing = false
     @Environment(\.consoleStrings) private var s
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
     init(session: ConsoleSession, peerID: String) {
@@ -265,8 +314,22 @@ struct DeviceDetailScreen: View {
         LoadableContent(data: store.peer, retry: { await store.refresh() }) { peer in
             Form {
                 Section {
+                    VStack(spacing: WTSpace.m) {
+                        WTIconCircle(DeviceRow.symbol(peer), tint: peer.isOnline ? .direct : .exitOff, size: 56,
+                                     gradient: true)
+                        Text(peer.displayName).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        WTStatusCapsule(s.presence(online: peer.isOnline, lastSeen: peer.lastSeen),
+                                        symbol: peer.isOnline ? "circle.fill" : "circle",
+                                        tint: peer.isOnline ? .direct : .exitOff)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .wtCard()
+                    .accessibilityElement(children: .combine)
+                    .dashboardRow(bottom: 0)
+                }
+                Section {
                     StaleBanner(data: store.peer)
-                    LabeledContent(s("devices.col.status")) { PresenceLabel(online: peer.isOnline, lastSeen: peer.lastSeen) }
                     copyable(s("detail.vpnIP"), peer.assignedIp)
                     if !peer.allowedIps.isEmpty { copyable(s("detail.addresses"), peer.allowedIps.joined(separator: ", ")) }
                     if !peer.endpoint.isEmpty { copyable(s("detail.endpoint"), peer.endpoint) }
@@ -370,6 +433,7 @@ struct DeviceDetailScreen: View {
         .task(id: session.refreshToken) { await store.run() }
         .alert(store.actionError ?? "", isPresented: Binding(get: { store.actionError != nil },
                                                              set: { if !$0 { store.actionError = nil } })) {
+            Button(s("common.getHelp")) { openURL(WTHelp.docsURL) }
             Button(s("common.close"), role: .cancel) {}
         }
     }
@@ -429,6 +493,21 @@ struct AccountScreen: View {
         LoadableContent(data: store.account, retry: { await store.refresh() }) { account in
             Form {
                 Section {
+                    HStack(spacing: WTSpace.m) {
+                        WTInitialsCircle(account.fullName.isEmpty ? account.email : account.fullName, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.fullName.isEmpty ? s.ltr(account.email) : account.fullName)
+                                .font(WTType.cardTitle)
+                            Text(s.tier(store.subscription.value?.tier ?? account.tier))
+                                .font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .wtCard()
+                    .accessibilityElement(children: .combine)
+                    .dashboardRow(bottom: 0)
+                }
+                Section {
                     StaleBanner(data: store.account)
                     if !account.fullName.isEmpty { LabeledContent(s("account.name"), value: account.fullName) }
                     LabeledContent(s("account.email"), value: s.ltr(account.email))
@@ -440,14 +519,21 @@ struct AccountScreen: View {
                     Button(s("account.editInBrowser")) { session.open(.accountProfile) }
                 }
                 Section {
-                    Button(s("account.signOut")) { Task { await session.signOut() } }
+                    Button { Task { await session.signOut() } } label: {
+                        WTIconRow(s("account.signOut"), symbol: "rectangle.portrait.and.arrow.right", tint: .exitOff)
+                    }
+                    .buttonStyle(.plain)
                 } footer: {
                     Text(s("account.signOutNote"))
                 }
                 Section {
-                    Button(s("ui.accountDelete.open"), role: .destructive) {
+                    Button(role: .destructive) {
                         deletion = AccountDeletion(account: account, session: session)
+                    } label: {
+                        WTIconRow(s("ui.accountDelete.open"), symbol: "trash.fill", tint: .danger,
+                                  titleColor: WTColor.danger)
                     }
+                    .buttonStyle(.plain)
                     .needsConnection(session)
                     .accessibilityIdentifier("openAccountDeletion")
                 } header: {
@@ -462,7 +548,7 @@ struct AccountScreen: View {
         .navigationTitle(s("nav.account"))
         .task(id: session.refreshToken) { await store.refresh() }
         .sheet(item: Binding(get: { deletion.map(IdentifiedDeletionIOS.init) }, set: { deletion = $0?.model })) { item in
-            DeleteAccountSheetIOS(model: item.model)
+            DeleteAccountSheetIOS(model: item.model).presentationDetents([.large])
         }
     }
 }
@@ -518,7 +604,10 @@ struct DeleteAccountSheetIOS: View {
                     }
                 }
                 if let error = model.error {
-                    Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                    Section {
+                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                        WTGetHelpButton(s("common.getHelp"))
+                    }
                 }
                 if model.offerBrowser {
                     Section {
@@ -529,19 +618,23 @@ struct DeleteAccountSheetIOS: View {
                     }
                 }
                 Section {
+                    // The sheet's one prominent button, in the danger colour.
                     Button(role: .destructive) {
                         Task { if await model.delete() { dismiss() } }
                     } label: {
-                        HStack {
+                        HStack(spacing: WTSpace.s) {
+                            if model.deleting { ProgressView().tint(.white) }
                             Text(model.deleting ? s("ui.accountDelete.deleting") : s("ui.accountDelete.confirm"))
-                                .fontWeight(.semibold)
-                            Spacer()
-                            if model.deleting { ProgressView() }
                         }
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 32)
                     }
+                    .controlSize(.large)
+                    .wtProminentButton(tint: WTColor.danger)
                     .disabled(!model.canDelete)
                     .needsConnection(model.session)
                     .accessibilityIdentifier("confirmDeletion")
+                    .dashboardRow(bottom: 0)
                 }
             }
             .navigationTitle(s("ui.accountDelete.title"))

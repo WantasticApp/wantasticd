@@ -29,6 +29,14 @@ struct WantasticApp: App {
 /// the VPN explainer; then the tabs.
 struct RootView: View {
     @Bindable var model: AppModel
+    @Environment(\.openURL) private var openURL
+
+    private var showsTabs: Bool {
+        switch model.onboarding {
+        case .vpnPermission(denied: true), .ready: return true
+        default: return false
+        }
+    }
 
     var body: some View {
         Group {
@@ -50,8 +58,11 @@ struct RootView: View {
             DeclarationView(strings: model.strings, mode: .firstUse) { model.acceptDeclaration() }
                 .interactiveDismissDisabled()
         }
-        .alert(model.errorMessage ?? "", isPresented: Binding(get: { model.errorMessage != nil },
-                                                              set: { if !$0 { model.errorMessage = nil } })) {
+        // In the tabs, errors show where they happened (Home's card, the
+        // Peers list, the Settings accounts); before them, as an alert.
+        .alert(model.errorMessage ?? "", isPresented: Binding(get: { model.errorMessage != nil && !showsTabs },
+                                                              set: { if !$0 && !showsTabs { model.errorMessage = nil } })) {
+            Button(model.strings("help.get")) { openURL(WTHelp.docsURL) }
             Button(model.strings("common.close"), role: .cancel) {}
         }
     }
@@ -78,10 +89,69 @@ struct MainTabs: View {
                 .tag(AppModel.Tab.settings)
         }
         .modifier(SidebarAdaptable())
+        .modifier(TabBarMinimize())
+        .modifier(ConnectionAccessory(model: model))
         // Every result haptic the model asks for (connect failed, exit node
         // chosen, a switch applied, ping all done); System Haptics off
         // silences them.
         .sensoryFeedback(trigger: model.haptic) { _, pulse in pulse.haptic?.sensory }
+    }
+}
+
+/// O3: on Peers, Console and Settings a mini connection bar above the tab bar
+/// (iOS 26.1 and later), like Music's now playing: the state and a power
+/// button with the hero's semantics. Off in compact height (an iPhone SE),
+/// where it would crowd the lists.
+private struct ConnectionAccessory: ViewModifier {
+    @Bindable var model: AppModel
+    @Environment(\.designScale) private var scale
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: model.selectedTab != .home && !scale.isCompactHeight) {
+                ConnectionAccessoryBar(model: model)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct ConnectionAccessoryBar: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let hero = model.home.hero
+        HStack(spacing: WTSpace.s) {
+            StateDot(hero: hero)
+            Text([hero.status, model.activeAccountName].compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Spacer(minLength: WTSpace.s)
+            Button {
+                Task { await model.toggleTunnel() }
+            } label: {
+                Image(systemName: "power").font(.body.weight(.semibold))
+            }
+            .disabled(!hero.enabled)
+            .accessibilityLabel(model.strings("home.vpn"))
+            .accessibilityValue(hero.status)
+            .accessibilityHint(hero.actionTitle)
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityIdentifier("accessoryPower")
+        }
+        .padding(.horizontal, WTSpace.l)
+    }
+}
+
+/// iPhone, iOS 26: the glass tab bar shrinks while a list scrolls down.
+private struct TabBarMinimize: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
     }
 }
 
@@ -111,7 +181,10 @@ extension AppModel {
         guard onboarding == .ready else { return }
         switch url.host {
         case "home": selectedTab = .home
-        case "peers": selectedTab = .peers
+        case "peers":
+            // wantastic://peers/<public-key> opens that peer.
+            let key = String(url.path.drop(while: { $0 == "/" }))
+            if key.isEmpty { showPeers(filter: .all) } else { openPeer(key) }
         case "console":
             if url.path == "/account" { consoleSession().requestedSection = .account }
             selectedTab = .console

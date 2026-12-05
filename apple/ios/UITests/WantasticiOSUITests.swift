@@ -3,7 +3,9 @@ import XCTest
 /// Walks the iOS app over its Debug fixtures (`-UITestFixtures`: a fake
 /// tunnel with 8 peers and 3 exit nodes, and a signed-in console with fake
 /// data; ios/App/Support/UITestFixtures.swift). Nothing reaches the network,
-/// the Keychain or the system VPN configuration.
+/// the Keychain or the system VPN configuration. The screens follow
+/// ios/UI_REDESIGN.md: Home's tiles and attention card, the exit-node and
+/// search sheets, the Peers filter, the Console dashboard.
 ///
 /// Screenshots go to $SCREENSHOT_DIR when set (xcodebuild passes
 /// TEST_RUNNER_SCREENSHOT_DIR through) and are always attached to the result.
@@ -49,10 +51,20 @@ final class WantasticiOSUITests: XCTestCase {
     /// Opens tab `index` (0 Home, 1 Peers, 2 Console, 3 Settings) and waits
     /// for `marker` (an element only that tab shows).
     private func openTab(_ index: Int, marker: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        tabButton(index).tap()
-        if !marker.waitForExistence(timeout: 3) {
-            // A right-to-left tab bar may list its buttons the other way round.
-            tabButton(3 - index).tap()
+        // iOS 26: the tab bar minimizes while a list scrolls down (one
+        // button left); scrolling back up, or a tap on the small bar, brings
+        // the others back.
+        for attempt in 0..<6 where app.tabBars.buttons.count < 4 {
+            if attempt % 2 == 0 {
+                app.swipeDown(velocity: .fast)
+            } else if app.tabBars.buttons.firstMatch.exists {
+                app.tabBars.buttons.firstMatch.tap()
+            }
+        }
+        // A right-to-left tab bar may list its buttons the other way round;
+        // a tap during a navigation pop can be lost: try both, a few times.
+        for attempt in 0..<4 where !marker.waitForExistence(timeout: attempt == 0 ? 0 : 3) {
+            tabButton(attempt % 2 == 0 ? index : 3 - index).tap()
         }
         if !marker.waitForExistence(timeout: 10) {
             screenshot("failure-tab-\(index)")
@@ -125,7 +137,53 @@ final class WantasticiOSUITests: XCTestCase {
     }
 
     private func back() {
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        // Right after a sheet closes the back button can be briefly
+        // unhittable (the tap then lands nowhere): wait for it.
+        let button = app.navigationBars.buttons.element(boundBy: 0)
+        _ = button.waitForExistence(timeout: 5)
+        for _ in 0..<20 where !button.isHittable {
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        button.tap()
+    }
+
+    /// An element by accessibility identifier, whatever its type.
+    private func id(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    /// Opens the exit-node sheet from Home's Exit tile.
+    private func openExitSheet() {
+        scrollToTop()
+        let tile = app.buttons["exitNodeRow"]
+        reveal(tile)
+        tile.tap()
+        require(app.buttons["exit-none"], "exit sheet", timeout: 5)
+    }
+
+    /// The search sheet closes when its search ends: the system's close
+    /// button beside the active field (either side, for right to left), else
+    /// the sheet's own.
+    private func endSearchSheet() {
+        let own = app.buttons["searchClose"]
+        if own.exists && own.isHittable {
+            own.tap()
+        } else {
+            let field = app.searchFields.firstMatch.frame
+            let beside = app.buttons.allElementsBoundByIndex.first { button in
+                let f = button.frame
+                return abs(f.midY - field.midY) < 12 && !field.contains(CGPoint(x: f.midX, y: f.midY)) && button.isHittable
+            }
+            if let beside { beside.tap() } else { app.swipeDown(velocity: .fast) }
+        }
+        XCTAssertTrue(app.searchFields.firstMatch.waitForNonExistence(timeout: 5), "the search sheet should close")
+    }
+
+    private func closeSheet(_ identifier: String) {
+        let close = app.buttons[identifier]
+        require(close, identifier, timeout: 5)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5), "\(identifier): the sheet should close")
     }
 
     private func screenshot(_ name: String) {
@@ -155,29 +213,32 @@ final class WantasticiOSUITests: XCTestCase {
         // This device: VPN IP and traffic once connected.
         XCTAssertTrue(text("10.255.0.12").waitForExistence(timeout: 5))
 
-        // Exit node: choose nyc-exit, see it in use, then stop using it.
+        // The four tiles have values once connected.
         let exitRow = app.buttons["exitNodeRow"]
-        reveal(exitRow)
-        exitRow.tap()
+        wait(exitRow, "label CONTAINS 'Off'", timeout: 10)
+        wait(app.buttons["tileDevices"], "label CONTAINS '6'", timeout: 10)
+
+        // Exit node (a sheet from the Exit tile): choose nyc-exit, see it in
+        // use, then stop using it.
+        openExitSheet()
         let nyc = app.buttons["exit-10.255.0.2"]
         XCTAssertTrue(nyc.waitForExistence(timeout: 5))
         wait(nyc, "isEnabled == true")
         XCTAssertFalse(app.buttons["exit-10.255.0.8"].isEnabled, "an offline exit node must not be choosable")
         nyc.tap()
         wait(nyc, "isSelected == true", timeout: 10)
-        back()
+        closeSheet("exitSheetClose")
         wait(exitRow, "label CONTAINS 'nyc-exit'", timeout: 10)
         scrollToTop()
         wait(hero, "value CONTAINS 'nyc-exit'", timeout: 10)
-        reveal(exitRow)
-        exitRow.tap()
+        openExitSheet()
         let none = app.buttons["exit-none"]
-        XCTAssertTrue(none.waitForExistence(timeout: 5))
         none.tap()
         wait(none, "isSelected == true", timeout: 10)
-        back()
+        closeSheet("exitSheetClose")
         scrollToTop()
         wait(hero, "value BEGINSWITH 'Connected'", timeout: 10)
+        wait(exitRow, "label CONTAINS 'Not in use'", timeout: 10)
 
         // Offer as exit node, then local access: each switch flips and stays.
         let offer = app.switches["offerToggle"]
@@ -252,8 +313,16 @@ final class WantasticiOSUITests: XCTestCase {
         app.buttons["console-account"].tap()
         walkAccountDeletionAndCancel()
         back()
+        // On an SE the Manage list's last row starts below the fold.
+        reveal(app.buttons["console-billing"])
         app.buttons["console-billing"].tap()
+        XCTAssertTrue(app.navigationBars["Billing"].waitForExistence(timeout: 10))
         XCTAssertTrue(text("Standard").waitForExistence(timeout: 10))
+        back()
+        // The dashboard tiles open their sections.
+        wait(app.buttons["consoleTileDevices"], "label CONTAINS '6'", timeout: 10)
+        app.buttons["consoleTileDevices"].tap()
+        XCTAssertTrue(app.navigationBars["Devices"].waitForExistence(timeout: 10))
         back()
 
         // Settings: accounts, then Delete account leads to the console's
@@ -275,6 +344,20 @@ final class WantasticiOSUITests: XCTestCase {
 
     /// From the console's Account page: open the deletion sheet, type the
     /// email and a password, check the final button is enabled, cancel.
+    /// iOS offers to save the typed password ("Save Password?") once the
+    /// deletion sheet closes; it covers the screen (the back button is then
+    /// unhittable). Not Now.
+    private func dismissSavePasswordPrompt() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for owner in [app!, springboard] {
+            let notNow = owner.buttons["Not Now"]
+            if notNow.waitForExistence(timeout: owner == app ? 2 : 1) {
+                notNow.tap()
+                return
+            }
+        }
+    }
+
     private func walkAccountDeletionAndCancel() {
         let open = app.buttons["openAccountDeletion"]
         if !open.waitForExistence(timeout: 10) {
@@ -283,6 +366,7 @@ final class WantasticiOSUITests: XCTestCase {
             return
         }
         wait(open, "isEnabled == true")
+        reveal(open)
         open.tap()
         let email = app.textFields["deletionEmail"]
         // On a small iPhone the fields are below "What happens".
@@ -292,6 +376,9 @@ final class WantasticiOSUITests: XCTestCase {
         email.tap()
         email.typeText("alex@example.com")
         let password = app.secureTextFields["deletionPassword"]
+        // The list makes the password row only once it scrolls in.
+        for _ in 0..<4 where !(password.exists && password.isHittable) { app.swipeUp(velocity: .slow) }
+        guard require(password, "deletion-password") else { return }
         password.tap()
         password.typeText("not-a-real-password")
         let confirm = app.buttons["confirmDeletion"]
@@ -299,6 +386,7 @@ final class WantasticiOSUITests: XCTestCase {
         wait(confirm, "isEnabled == true")
         app.buttons["cancelDeletion"].tap()
         XCTAssertTrue(email.waitForNonExistence(timeout: 5), "the deletion sheet should close")
+        dismissSavePasswordPrompt()
         XCTAssertTrue(open.exists, "still on the Account page: nothing was deleted")
     }
 
@@ -318,20 +406,24 @@ final class WantasticiOSUITests: XCTestCase {
 
     // MARK: Text size and density
 
-    /// Home's status, This iPhone, the exit node and local access all show
-    /// above the tab bar without scrolling (an iPhone SE at the default size
-    /// is the tightest case).
+    /// Home's hero, its four tiles and the first This iPhone row (the VPN
+    /// address) show above the tab bar without scrolling (an iPhone SE at
+    /// the default size is the tightest case). Sharing (local access, the
+    /// exit-node offer) sits below the fold on an SE by design
+    /// (ios/UI_REDESIGN.md section 4.2).
     private func assertHomeFitsAboveTabBar(file: StaticString = #filePath, line: UInt = #line) {
         wait(homeMarker, "value BEGINSWITH 'Connected'", file: file, line: line)
-        XCTAssertTrue(text("10.255.0.12").waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertTrue(id("vpnAddressRow").waitForExistence(timeout: 10), file: file, line: line)
         sleep(1)
         let tabBarTop = app.tabBars.firstMatch.frame.minY
         XCTAssertGreaterThan(tabBarTop, 0, "no tab bar", file: file, line: line)
         let items: [(String, XCUIElement)] = [
             ("connect control", homeMarker),
-            ("VPN address", text("10.255.0.12")),
-            ("exit node", app.buttons["exitNodeRow"]),
-            ("local access", app.switches["localToggle"]),
+            ("direct tile", app.buttons["tileDirect"]),
+            ("relayed tile", app.buttons["tileRelayed"]),
+            ("exit node tile", app.buttons["exitNodeRow"]),
+            ("devices tile", app.buttons["tileDevices"]),
+            ("VPN address", id("vpnAddressRow")),
         ]
         for (name, element) in items {
             XCTAssertTrue(element.exists, "\(name) is not on screen without scrolling", file: file, line: line)
@@ -407,22 +499,43 @@ final class WantasticiOSUITests: XCTestCase {
 
     private func shootTabs(prefix: String, extra: [String], language: String = "en") {
         launch(extra, language: language, connected: true)
-        // Let the first status and the gateway latency land.
-        XCTAssertTrue(text("10.255.0.12").waitForExistence(timeout: 10))
+        // Let the first status, the gateway latency and the console counts land.
+        XCTAssertTrue(id("vpnAddressRow").waitForExistence(timeout: 10))
+        wait(app.buttons["tileDevices"], "label CONTAINS '6'", timeout: 10)
         sleep(2)
         screenshot("\(prefix)-1-home")
         app.buttons["exitNodeRow"].tap()
         XCTAssertTrue(app.buttons["exit-10.255.0.2"].waitForExistence(timeout: 5))
         sleep(2)
         screenshot("\(prefix)-1b-exit-nodes")
-        back()
+        closeSheet("exitSheetClose")
+        app.buttons["homeSearch"].tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.typeText("10.255.0.")
+        sleep(2)
+        screenshot("\(prefix)-1c-search")
+        // Ending the search (the field's close button) closes the sheet.
+        endSearchSheet()
         openTab(1, marker: peersMarker)
         XCTAssertTrue(text("nyc-exit").waitForExistence(timeout: 5))
         app.buttons["pingAll"].tap()
         wait(app.buttons["pingAll"], "isEnabled == true", timeout: 15)
         sleep(1)
         screenshot("\(prefix)-2-peers")
+        text("home-router").tap()
+        let pingOne = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", language == "en" ? "Ping" : ""))
+            .firstMatch
+        if language == "en", pingOne.waitForExistence(timeout: 5) {
+            pingOne.tap()
+            sleep(2)
+        } else {
+            sleep(1)
+        }
+        screenshot("\(prefix)-2b-peer-detail")
+        back()
         openTab(2, marker: consoleMarker)
+        wait(app.buttons["consoleTileDevices"], "label CONTAINS '6'", timeout: 10)
         sleep(1)
         screenshot("\(prefix)-3-console")
         consoleMarker.tap()
@@ -432,5 +545,159 @@ final class WantasticiOSUITests: XCTestCase {
         openTab(3, marker: settingsMarker)
         sleep(1)
         screenshot("\(prefix)-4-settings")
+    }
+
+    // MARK: The redesign's states
+
+    /// Home's tiles open the Peers tab filtered, and the Devices tile the
+    /// console's device list.
+    func testTilesOpenFilteredPeersAndDevices() {
+        launch(["-UITestLight"], connected: true)
+        wait(app.buttons["tileDirect"], "label CONTAINS '4' OR label CONTAINS '3'", timeout: 10)
+        app.buttons["tileRelayed"].tap()
+        require(peersMarker, "peers")
+        XCTAssertTrue(text("paris-vps").waitForExistence(timeout: 5))
+        XCTAssertFalse(text("alex-macbook").exists, "relayed only")
+        let filter = app.segmentedControls["peersFilter"]
+        require(filter, "filter")
+        filter.buttons.element(boundBy: 1).tap()
+        XCTAssertTrue(text("alex-macbook").waitForExistence(timeout: 5))
+        XCTAssertFalse(text("paris-vps").exists, "direct only")
+        filter.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(text("paris-vps").waitForExistence(timeout: 5))
+        openTab(0, marker: homeMarker)
+        scrollToTop()
+        app.buttons["tileDevices"].tap()
+        XCTAssertTrue(app.navigationBars["Devices"].waitForExistence(timeout: 10))
+        XCTAssertTrue(text("Alex's iPhone").waitForExistence(timeout: 10))
+    }
+
+    /// Home's search finds a peer and an account device; a peer opens its
+    /// detail in the Peers tab.
+    func testHomeSearch() {
+        launch(["-UITestLight"], connected: true)
+        XCTAssertTrue(id("vpnAddressRow").waitForExistence(timeout: 10))
+        app.buttons["homeSearch"].tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.typeText("nas")
+        XCTAssertTrue(app.staticTexts["Devices in your account"].waitForExistence(timeout: 10))
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'nas'")).firstMatch
+        require(peer, "search result")
+        peer.tap()
+        XCTAssertTrue(app.navigationBars["nas"].waitForExistence(timeout: 10), "the peer opens in the Peers tab")
+    }
+
+    /// Each attention card: the VPN configuration to allow, an error with
+    /// Try again, no internet, an offline exit node, the console signed out.
+    func testAttentionCards() {
+        launch(["-UITestLight", "-UITestNoVPNConfig"])
+        require(app.buttons["allowVPN"], "allow card")
+        assertCardFits(action: app.buttons["allowVPN"], "allow card")
+        screenshot("state-allow-vpn")
+        app.buttons["allowVPN"].tap()
+        wait(homeMarker, "value BEGINSWITH 'Connected'", timeout: 15)
+        XCTAssertTrue(app.buttons["allowVPN"].waitForNonExistence(timeout: 5), "allowed: the card leaves")
+        app.terminate()
+
+        launch(["-UITestLight", "-UITestError"])
+        require(app.buttons["retryLast"], "error card")
+        assertCardFits(action: app.buttons["retryLast"], "error card")
+        screenshot("state-error")
+        app.buttons["retryLast"].tap()
+        wait(homeMarker, "value BEGINSWITH 'Connected'", timeout: 15)
+        XCTAssertTrue(id("attentionCard").waitForNonExistence(timeout: 5), "the retry worked: no card")
+        app.terminate()
+
+        launch(["-UITestLight", "-UITestNoInternet"], connected: true)
+        require(text("Wantastic reconnects by itself"), "no internet card")
+        assertCardFits(action: nil, "no internet card")
+        screenshot("state-no-internet")
+        app.terminate()
+
+        launch(["-UITestLight", "-UITestExitDown"], connected: true)
+        require(app.buttons["chooseAnotherExit"], "exit down card")
+        assertCardFits(action: app.buttons["chooseAnotherExit"], "exit down card")
+        screenshot("state-exit-down")
+        app.buttons["chooseAnotherExit"].tap()
+        require(app.buttons["exit-none"], "exit sheet")
+        app.buttons["exit-none"].tap()
+        wait(app.buttons["exit-none"], "isSelected == true", timeout: 10)
+        closeSheet("exitSheetClose")
+        XCTAssertTrue(app.buttons["chooseAnotherExit"].waitForNonExistence(timeout: 10))
+        app.terminate()
+
+        launch(["-UITestLight", "-UITestConsoleSignedOut"], connected: true)
+        require(app.buttons["consoleSignIn"], "console card")
+        wait(app.buttons["tileDevices"], "label CONTAINS 'Sign in to see'")
+        assertCardFits(action: app.buttons["consoleSignIn"], "console card")
+        screenshot("state-console-signed-out")
+        app.buttons["consoleSignIn"].tap()
+        require(app.buttons["consoleSignInSubmit"], "console sign-in")
+        screenshot("state-console-sign-in")
+        openTab(0, marker: homeMarker)
+        app.buttons["attentionDismiss"].tap()
+        XCTAssertTrue(app.buttons["consoleSignIn"].waitForNonExistence(timeout: 5), "dismissed")
+    }
+
+    /// An attention card on an SE without scrolling: its action (44 pt) and
+    /// "Get help" both hittable and clear of the tab bar.
+    private func assertCardFits(action: XCUIElement?, _ name: String,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let help = app.buttons.matching(identifier: "getHelp").firstMatch
+        require(help, name + " help", file: file, line: line)
+        let tabBarTop = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame.minY : app.windows.firstMatch.frame.maxY
+        var buttons = [("Get help", help)]
+        if let action { buttons.append(("action", action)) }
+        for (label, button) in buttons {
+            XCTAssertTrue(button.isHittable, "\(name): \(label) is not hittable", file: file, line: line)
+            XCTAssertLessThanOrEqual(button.frame.maxY, tabBarTop,
+                                     "\(name): \(label) (maxY \(button.frame.maxY)) is under the tab bar (\(tabBarTop))",
+                                     file: file, line: line)
+            XCTAssertEqual(button.frame.height, 44, accuracy: 4,
+                           "\(name): \(label) is \(button.frame.height) pt tall", file: file, line: line)
+        }
+        XCTAssertEqual(help.label, "Get help", file: file, line: line)
+    }
+
+    /// Disconnected Home: the Connect capsule is the one prominent control.
+    func testDisconnectedHome() {
+        launch(["-UITestLight"])
+        wait(homeMarker, "value BEGINSWITH 'Disconnected'")
+        wait(app.buttons["tileDirect"], "label CONTAINS '—'")
+        wait(app.buttons["exitNodeRow"], "label CONTAINS 'Connect to choose'")
+        screenshot("state-disconnected")
+        openTab(1, marker: app.buttons["peersConnect"])
+        screenshot("state-peers-disconnected")
+    }
+
+    /// First run: the data declaration, then sign-in (no claim wait in the
+    /// fixtures).
+    func testOnboardingScreens() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITestFixtures", "-UITestOnboarding", "-UITestLight", "-AppleLanguages", "(en)",
+                               "-AppleLocale", "en_US"]
+        app.launch()
+        self.app = app
+        let proceed = app.buttons["declarationContinue"]
+        require(proceed, "declaration", timeout: 20)
+        screenshot("01-data-declaration")
+        proceed.tap()
+        require(app.buttons["signInBrowser"], "sign-in", timeout: 10)
+        screenshot("02-sign-in")
+        app.terminate()
+
+        // Sign-in's blocked state ("shared storage is not available") offers
+        // Get help.
+        app.launchArguments += ["-UITestNoStorage"]
+        app.launch()
+        require(app.buttons["declarationContinue"], "declaration again", timeout: 20)
+        app.buttons["declarationContinue"].tap()
+        require(text("shared storage is not available"), "no storage error")
+        let help = app.buttons.matching(identifier: "getHelp").firstMatch
+        require(help, "sign-in help")
+        XCTAssertTrue(help.isHittable)
+        XCTAssertFalse(app.buttons["signInBrowser"].exists, "no sign-in without storage")
+        screenshot("03-sign-in-no-storage")
     }
 }

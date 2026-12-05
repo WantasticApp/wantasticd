@@ -1,5 +1,6 @@
 import SwiftUI
 import WantasticAppModel
+import WantasticConsole
 
 /// The app's motion: springs where Reduce Motion is off, a short crossfade
 /// where it is on. Views read `\.reducedMotion` (the system setting, or in
@@ -85,15 +86,22 @@ extension Haptic {
 struct CounterRow: View {
     let title: String
     let value: String
+    var icon: (String, WTTint)?
     @Environment(\.reducedMotion) private var reduced
 
     var body: some View {
-        LabeledContent(title) {
+        LabeledContent {
             Text(value)
+                .font(WTType.rowTitle)
+                .foregroundStyle(WTColor.textSecondary)
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .contentTransition(reduced ? .opacity : .numericText())
                 .animation(Motion.counter(reduced), value: value)
+        } label: {
+            RowLabel(title: title, icon: icon)
         }
-        .font(.callout)
+        .accessibilityElement(children: .combine)
     }
 }

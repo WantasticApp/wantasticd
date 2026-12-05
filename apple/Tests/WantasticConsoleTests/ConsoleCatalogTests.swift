@@ -121,3 +121,22 @@ import WantasticKit
     }
 }
 
+
+/// Every error, blocked or attention state offers "Get help": the docs link
+/// and its title in all five languages (the console's catalog; the app's is
+/// checked in HomeDashboardTests).
+@Suite struct GetHelpTests {
+    @Test func opensTheDocs() {
+        #expect(WTHelp.docsURL.absoluteString == "https://wantastic.app/docs")
+        #expect(WTHelp.docsURL.scheme == "https")
+    }
+
+    @Test func titleInEveryLanguage() {
+        let titles = ConsoleStrings.languages.map { ConsoleStrings($0)("common.getHelp") }
+        #expect(titles.count == 5)
+        #expect(titles.allSatisfy { !$0.isEmpty && $0 != "common.getHelp" })
+        #expect(ConsoleStrings("en")("common.getHelp") == "Get help")
+        // Translated, not the English fallback.
+        #expect(Set(titles).count == 5)
+    }
+}

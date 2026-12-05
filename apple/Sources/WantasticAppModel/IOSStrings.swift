@@ -63,11 +63,12 @@ public struct IOSStrings: Sendable {
         ltr(Int64(clamping: count).formatted(.byteCount(style: .binary).locale(Locale(identifier: language))))
     }
 
-    /// "2 min ago" in the app's language.
-    public func relative(_ date: Date, now: Date = Date()) -> String {
+    /// "2 min ago" in the app's language (`narrow`: the shortest form, for
+    /// a row's second line).
+    public func relative(_ date: Date, now: Date = Date(), narrow: Bool = false) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: language)
-        formatter.unitsStyle = .short
+        formatter.unitsStyle = narrow ? .abbreviated : .short
         return formatter.localizedString(for: date, relativeTo: now)
     }
 }

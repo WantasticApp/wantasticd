@@ -51,6 +51,19 @@ public struct DesignScale: Equatable, Sendable {
     /// Space between the control and its status line.
     public var heroSpacing: CGFloat { isCompactHeight ? 10 : 14 }
 
+    /// Home's hero connection tile (ios/UI_REDESIGN.md section 4.1.2).
+    public var heroTileHeight: CGFloat { isCompactHeight ? 128 : 144 }
+
+    /// A summary tile's shortest height; taller when it carries a caption.
+    public func tileMinHeight(caption: Bool) -> CGFloat {
+        switch (isCompactHeight, caption) {
+        case (true, false): return 88
+        case (false, false): return 96
+        case (true, true): return 100
+        case (false, true): return 108
+        }
+    }
+
     /// Vertical padding inside list rows.
     public var rowVerticalInset: CGFloat { isCompactHeight ? 7 : 9 }
 

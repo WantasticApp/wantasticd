@@ -275,6 +275,9 @@ struct StaleBanner<Value: Sendable>: View {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            #if os(iOS)
+            WTGetHelpButton(s("common.getHelp"))
+            #endif
         }
     }
 }
@@ -296,6 +299,9 @@ struct LoadableContent<Value: Sendable, Content: View>: View {
                 Text(error)
             } actions: {
                 Button(s("common.retry")) { Task { await retry() } }
+                #if os(iOS)
+                WTGetHelpButton(s("common.getHelp"))
+                #endif
             }
         } else {
             #if os(iOS)

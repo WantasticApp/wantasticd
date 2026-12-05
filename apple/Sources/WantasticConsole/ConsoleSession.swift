@@ -80,6 +80,9 @@ public final class ConsoleSession {
     /// About › "Delete account…" asks for `.account`); the split view
     /// selects it and clears it.
     public var requestedSection: ConsoleSection?
+    /// A device (console peer id) to open, set from outside the Console tab
+    /// (the iPhone app's search and "Open in Console"); cleared once shown.
+    public var requestedDevice: String?
 
     /// Whether a console sign-in is saved and not expired. Reads the
     /// Keychain only; nothing touches the network.

@@ -10,6 +10,16 @@
 //   -UITestConnected     the tunnel starts connected (else disconnected).
 //   -UITestDark / -UITestLight   force the colour scheme.
 //   -UITestReduceMotion  take the Reduce Motion branch of every animation.
+// The redesign's states (ios/UI_REDESIGN.md section 14):
+//   -UITestOnboarding        first run: the declaration, then sign-in (no
+//                            claim wait, nothing recorded in the defaults).
+//   -UITestConsoleSignedOut  the console starts signed out.
+//   -UITestNoInternet        the hub is unreachable (Home's "No internet").
+//   -UITestExitDown          an offline exit node is in use.
+//   -UITestNoVPNConfig       the VPN configuration is missing (Home's "Allow").
+//   -UITestError             an op failed (Home's error card, Try again).
+//   -UITestNoStorage         with -UITestOnboarding: sign-in's "shared
+//                            storage is not available" error.
 #if DEBUG
 import Foundation
 import WantasticConsole
@@ -25,7 +35,17 @@ final class UITestFixture {
     static let current: UITestFixture? = {
         let args = ProcessInfo.processInfo.arguments
         guard args.contains(launchArgument) else { return nil }
-        return UITestFixture(connected: args.contains("-UITestConnected"))
+        return UITestFixture(args: args)
+    }()
+
+    /// Home's settings in UI tests: a separate store, emptied at launch, so
+    /// a dismissed card in one test never hides it in the next (and the
+    /// simulator's own settings stay as they were).
+    nonisolated(unsafe) static let defaults: UserDefaults? = {
+        guard ProcessInfo.processInfo.arguments.contains("-UITestFixtures") else { return nil }
+        let name = "app.wantastic.ios.uitests"
+        UserDefaults.standard.removePersistentDomain(forName: name)
+        return UserDefaults(suiteName: name)
     }()
 
     nonisolated static var forcesReduceMotion: Bool { ProcessInfo.processInfo.arguments.contains("-UITestReduceMotion") }
@@ -42,13 +62,37 @@ final class UITestFixture {
     let tunnel: FixtureTunnel
     let tenantID = "fixture-tenant"
     let email = "alex@example.com"
+    let onboarding: Bool
+    let consoleSignedOut: Bool
+    let noVPNConfig: Bool
+    let startError: Bool
+    let noStorage: Bool
 
-    private init(connected: Bool) {
-        // A signed-in state directory: config.conf is what SignIn.isSignedIn reads.
-        stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("wantastic-uitest-state", isDirectory: true)
+    private init(args: [String]) {
+        onboarding = args.contains("-UITestOnboarding")
+        consoleSignedOut = args.contains("-UITestConsoleSignedOut")
+        noVPNConfig = args.contains("-UITestNoVPNConfig")
+        startError = args.contains("-UITestError")
+        noStorage = args.contains("-UITestNoStorage")
+        let connected = args.contains("-UITestConnected")
+        // A signed-in state directory: config.conf is what SignIn.isSignedIn
+        // reads. First run: a separate, empty one.
+        let name = onboarding ? "wantastic-uitest-onboarding" : "wantastic-uitest-state"
+        stateDir = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        if onboarding { try? FileManager.default.removeItem(at: stateDir) }
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
-        try? Data(#"{"fixture":true}"#.utf8).write(to: stateDir.appendingPathComponent(SignIn.configFileName))
-        tunnel = FixtureTunnel(core: FixtureCore(), status: connected ? .connected : .disconnected)
+        if !onboarding {
+            try? Data(#"{"fixture":true}"#.utf8).write(to: stateDir.appendingPathComponent(SignIn.configFileName))
+        }
+        let core = FixtureCore()
+        if args.contains("-UITestNoInternet") { core.status.hubReachable = false }
+        if args.contains("-UITestExitDown"), let c = core.status.exitNodeState?.candidates.first(where: { !$0.online }) {
+            core.status.exitNodeState?.using = ExitUse(ip: c.ip, hostname: c.hostname, publicKey: c.publicKey,
+                                                       state: "active", path: c.path,
+                                                       since: Int64(Date().timeIntervalSince1970))
+        }
+        let status: TunnelStatus = noVPNConfig ? .invalid : (connected ? .connected : .disconnected)
+        tunnel = FixtureTunnel(core: core, status: status)
     }
 
     /// The controller's loader: the fake tunnel instead of the system's.

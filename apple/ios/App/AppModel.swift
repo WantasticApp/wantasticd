@@ -53,7 +53,20 @@ final class AppModel {
     private var gatewayLatencyAt: Date?
     private(set) var pingResults: [String: PingResult] = [:]
     private(set) var pinging: Set<String> = []
-    var errorMessage: String?
+    var errorMessage: String? {
+        didSet { if errorMessage == nil { lastFailed = nil } }
+    }
+    /// The op behind `errorMessage`, when Home's card can run it again.
+    private(set) var lastFailed: RetryOp?
+    /// The Peers tab's filter (Home's tiles preset it).
+    var peersFilter: PeerFilter = .all
+    /// The Peers tab's pushed peer (public keys), e.g. from Home's search.
+    var peersPath: [String] = []
+    /// Home's Devices tile: the console's counts, loaded at most once a minute.
+    private(set) var homeDevices: DeviceCounts?
+    /// Console device ids by public key ("Open in Console" on a peer).
+    private(set) var consoleDeviceIDs: [String: String] = [:]
+    @ObservationIgnored private var homeDevicesAt: Date?
     /// The haptic to play next (MainTabs plays it with `.sensoryFeedback`).
     private(set) var haptic = HapticPulse()
 
@@ -81,9 +94,11 @@ final class AppModel {
         controller = Self.makeController(stateDir: dir)
         #if DEBUG
         if let fixture {
-            declarationAccepted = true
+            declarationAccepted = !fixture.onboarding
             stateDir = fixture.stateDir
             controller = TunnelController(loader: fixture.loader, needsStartConfig: { false })
+            // The Allow card shows over the tabs (as after a declined prompt).
+            if fixture.noVPNConfig { permissionDenied = true }
         }
         #endif
     }
@@ -114,6 +129,14 @@ final class AppModel {
 
     /// Continue on the declaration: record it, then start everything else.
     func acceptDeclaration() {
+        #if DEBUG
+        // UI tests: the simulator's own acceptance is left as it was.
+        if fixture != nil {
+            declarationAccepted = true
+            Task { await start() }
+            return
+        }
+        #endif
         DataDeclaration.recordAcceptance()
         declarationAccepted = true
         Task { await start() }
@@ -128,12 +151,23 @@ final class AppModel {
         await controller.load()
         configured = controller.tunnelStatus != .invalid
         updatePolling()
+        #if DEBUG
+        if let fixture, fixture.startError, lastFailed == nil {
+            failed("The VPN could not start.", retry: .connect)
+        }
+        #endif
     }
 
     /// The sign-in screen appeared: keep a claim key and wait for the
     /// console to approve it (as AppDelegate.signInIfNeeded).
     func prepareSignIn() {
         guard declarationAccepted, !isSignedIn, waiter == nil else { return }
+        #if DEBUG
+        if let fixture, fixture.noStorage {
+            signInError = strings("signin.noStorage")
+            return
+        }
+        #endif
         guard let stateDir else {
             signInError = strings("signin.noStorage")
             return
@@ -150,6 +184,10 @@ final class AppModel {
         signInError = nil
         claimKey = key
         controller.claim = key.claimStatus
+        #if DEBUG
+        // UI tests: no claim wait (it would reach the network).
+        if fixture != nil { return }
+        #endif
         logger.info("not signed in; waiting for the claim of \(key.publicKey, privacy: .public)")
         startWaiter(key: key, stateDir: stateDir)
     }
@@ -278,10 +316,114 @@ final class AppModel {
         } catch {
             logger.error("first start: \(error.localizedDescription, privacy: .public)")
             permissionDenied = controller.tunnelStatus == .invalid
-            if !permissionDenied { errorMessage = strings("home.error", ["error": error.localizedDescription]) }
+            if !permissionDenied {
+                failed(strings("home.error", ["error": error.localizedDescription]), retry: nil, context: .tunnel)
+            }
             play(.error)
         }
         configured = controller.tunnelStatus != .invalid
+    }
+
+    // MARK: Retry
+
+    /// An op Home's error card can run again.
+    enum RetryOp: Equatable {
+        case connect
+        case useExit(ip: String, name: String)
+        case stopExit
+        case offer(Bool)
+        case local(Bool)
+    }
+
+    /// Home's "Try again".
+    func retryLastFailed() async {
+        guard let op = lastFailed else { return }
+        errorMessage = nil
+        switch op {
+        case .connect: await connect()
+        case .useExit(let ip, let name): await useExit(ip: ip, name: name)
+        case .stopExit: await stopUsingExit()
+        case .offer(let on): await setExitOffer(on)
+        case .local(let on): await setLocalAccess(on)
+        }
+    }
+
+    /// Where an error came from, so each screen shows only its own (Home's
+    /// card shows any).
+    enum ErrorContext: Equatable {
+        case tunnel, exit, accounts, ping
+    }
+
+    private(set) var errorContext: ErrorContext = .tunnel
+
+    /// The Peers tab's error: the tunnel's and pings', not an account or
+    /// exit-node op's (those show under Settings › Accounts and in the exit
+    /// sheet; Home's card shows any).
+    var peersErrorMessage: String? {
+        guard let errorMessage, errorContext == .tunnel || errorContext == .ping else { return nil }
+        return errorMessage
+    }
+
+    private func failed(_ message: String, retry: RetryOp?, context: ErrorContext = .tunnel) {
+        errorContext = context
+        errorMessage = message
+        lastFailed = retry
+    }
+
+    // MARK: Navigation
+
+    /// A Home tile or "Show all peers": the Peers tab with `filter`.
+    func showPeers(filter: PeerFilter) {
+        peersFilter = filter
+        peersPath = []
+        selectedTab = .peers
+    }
+
+    /// Search or Home's peer rows: the Peers tab with that peer open.
+    func openPeer(_ publicKey: String) {
+        selectedTab = .peers
+        peersPath = [publicKey]
+    }
+
+    /// The Console tab at `section` (or its sign-in when signed out).
+    func openConsole(_ section: ConsoleSection? = nil) {
+        let session = consoleSession()
+        if let section, session.phase == .signedIn { session.requestedSection = section }
+        selectedTab = .console
+    }
+
+    /// The Console tab with one device open.
+    func openConsoleDevice(_ id: String) {
+        consoleSession().requestedDevice = id
+        selectedTab = .console
+    }
+
+    /// The console device id of a tunnel peer, when it is in the signed-in account.
+    func consoleDeviceID(publicKey: String) -> String? {
+        guard console?.phase == .signedIn else { return nil }
+        return consoleDeviceIDs[publicKey]
+    }
+
+    /// Home's Devices tile: the console's counts, when it is signed in; at
+    /// most once every 60 s unless `force` (pull to refresh).
+    func refreshHomeDevices(force: Bool = false) async {
+        guard let console, console.phase == .signedIn else {
+            homeDevices = nil
+            return
+        }
+        if !force, let at = homeDevicesAt, Date().timeIntervalSince(at) < 60 { return }
+        homeDevicesAt = Date()
+        if let summary = try? await console.api.dashboardSummary() {
+            homeDevices = DeviceCounts(online: summary.peersOnline, total: summary.peersTotal)
+        }
+        if let peers = try? await console.api.peers() {
+            consoleDeviceIDs = Dictionary(peers.map { ($0.publicKey, $0.id) }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    /// The active account's name, when the core has listed the accounts.
+    var activeAccountName: String? {
+        controller.accounts.first(where: \.active).map { $0.name.isEmpty ? $0.id : $0.name }
     }
 
     // MARK: Tunnel
@@ -306,13 +448,16 @@ final class AppModel {
     }
 
     func connect() async {
+        // A new attempt: an older error card is out of date.
+        errorMessage = nil
         action = .connecting
         defer { action = .none }
         do {
             try await controller.connect(config: pendingConfig)
             pendingConfig = nil
         } catch {
-            errorMessage = strings("home.error", ["error": error.localizedDescription])
+            // Home's card carries its own title ("Something went wrong").
+            failed(error.localizedDescription, retry: .connect)
             play(.error)
         }
         configured = controller.tunnelStatus != .invalid
@@ -328,36 +473,40 @@ final class AppModel {
     func useExit(ip: String, name: String) async {
         exitTarget = (name, ip)
         defer { exitTarget = nil }
-        if await perform({ _ = try await self.controller.jumpTo(ip: ip) }) { play(.lightImpact) }
+        if await perform({ _ = try await self.controller.jumpTo(ip: ip) }, retry: .useExit(ip: ip, name: name), context: .exit) {
+            play(.lightImpact)
+        }
     }
 
     func stopUsingExit() async {
-        if await perform({ _ = try await self.controller.comeBack() }) { play(.lightImpact) }
+        if await perform({ _ = try await self.controller.comeBack() }, retry: .stopExit, context: .exit) { play(.lightImpact) }
     }
 
     func setExitOffer(_ on: Bool) async {
         offerPending = true
         defer { offerPending = false }
-        let ok = await perform({ _ = try await self.controller.setExitOffer(on) }, haptic: false)
+        let ok = await perform({ _ = try await self.controller.setExitOffer(on) }, haptic: false, retry: .offer(on))
         play(Haptics.toggle(requested: on, now: controller.status?.exitNodeState?.offering, failed: !ok))
     }
 
     func setLocalAccess(_ on: Bool) async {
         localPending = true
         defer { localPending = false }
-        let ok = await perform({ _ = try await self.controller.setLocalAccess(on) }, haptic: false)
+        let ok = await perform({ _ = try await self.controller.setLocalAccess(on) }, haptic: false, retry: .local(on))
         play(Haptics.toggle(requested: on, now: controller.status?.localAccess, failed: !ok))
     }
 
     /// Runs an op, then refreshes the status; false (with the error shown
     /// and, unless `haptic` is false, the error haptic) when it failed.
     @discardableResult
-    private func perform(_ work: @escaping @MainActor () async throws -> Void, haptic: Bool = true) async -> Bool {
+    private func perform(_ work: @escaping @MainActor () async throws -> Void, haptic: Bool = true,
+                         retry: RetryOp? = nil, context: ErrorContext = .tunnel) async -> Bool {
         var ok = true
+        errorMessage = nil
         do {
             try await work()
         } catch {
-            errorMessage = error.localizedDescription
+            failed(error.localizedDescription, retry: retry, context: context)
             ok = false
             if haptic { play(.error) }
         }
@@ -382,12 +531,12 @@ final class AppModel {
         defer { pinging.remove(key) }
         do {
             let reply = try await controller.ping(ip: ip, count: count, intervalMs: count > 1 ? 200 : nil, timeoutMs: 1000)
-            if !reply.error.isEmpty { errorMessage = reply.error }
+            if !reply.error.isEmpty { failed(reply.error, retry: nil, context: .ping) }
             for r in reply.results { pingResults[r.ip] = r }
             // Only "Ping all" (a wait the user started) ends with a haptic.
             if ip == nil, userStarted { play(Haptics.pingAll(reply)) }
         } catch {
-            errorMessage = error.localizedDescription
+            failed(error.localizedDescription, retry: nil, context: .ping)
             if ip == nil, userStarted { play(.error) }
         }
     }
@@ -420,27 +569,28 @@ final class AppModel {
     }
 
     func addAccount() async {
+        errorMessage = nil
         do {
             let reply = try await controller.addAccount()
-            if !reply.error.isEmpty { errorMessage = reply.error }
+            if !reply.error.isEmpty { failed(reply.error, retry: nil, context: .accounts) }
             if let link = reply.added?.claimURL, !link.isEmpty, let url = URL(string: ConsoleLink.marked(link, force: true)) {
                 _ = webAuth.start(url) { _ in }
             }
         } catch {
-            errorMessage = error.localizedDescription
+            failed(error.localizedDescription, retry: nil, context: .accounts)
         }
     }
 
     func useAccount(_ id: String) async {
-        await perform { _ = try await self.controller.useAccount(id: id) }
+        await perform({ _ = try await self.controller.useAccount(id: id) }, context: .accounts)
     }
 
     func removeAccount(_ id: String) async {
-        await perform { _ = try await self.controller.removeAccount(id: id) }
+        await perform({ _ = try await self.controller.removeAccount(id: id) }, context: .accounts)
     }
 
     func renameAccount(_ id: String, to name: String) async {
-        await perform { _ = try await self.controller.renameAccount(id: id, name: name) }
+        await perform({ _ = try await self.controller.renameAccount(id: id, name: name) }, context: .accounts)
     }
 
     // MARK: Settings
@@ -524,7 +674,9 @@ final class AppModel {
         #if DEBUG
         if let fixture {
             let session = ConsoleSession(services: fixture.consoleServices(), strings: consoleStrings, host: self)
-            session.signInForUITests(tenantID: fixture.tenantID, email: fixture.email)
+            if !fixture.consoleSignedOut {
+                session.signInForUITests(tenantID: fixture.tenantID, email: fixture.email)
+            }
             console = session
             return session
         }

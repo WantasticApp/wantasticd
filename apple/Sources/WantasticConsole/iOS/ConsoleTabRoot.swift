@@ -67,94 +67,87 @@ struct ConsoleSections: View {
                         .navigationTitle(s("window.title"))
                 } detail: {
                     NavigationStack(path: $path) {
-                        screen(selection ?? .overview)
-                            .navigationDestination(for: String.self) { id in DeviceDetailScreen(session: session, peerID: id) }
+                        Group {
+                            if let selection {
+                                screen(selection)
+                            } else {
+                                dashboard
+                            }
+                        }
+                        .navigationDestination(for: String.self) { id in DeviceDetailScreen(session: session, peerID: id) }
                     }
                 }
             } else {
                 NavigationStack(path: $path) {
-                    List { compactRows }
-                        .denseList()
-                        .navigationTitle(s("window.title"))
-                        .adaptiveTitleDisplay()
+                    dashboard
                         .navigationDestination(for: ConsoleSection.self) { section in screen(section) }
                         .navigationDestination(for: String.self) { id in DeviceDetailScreen(session: session, peerID: id) }
-                        .refreshable { session.refresh() }
                 }
             }
         }
         .safeAreaInset(edge: .top) { ConnectionBanner(session: session) }
-        .onAppear(perform: takeRequestedSection)
-        .onChange(of: session.requestedSection) { takeRequestedSection() }
+        .onAppear(perform: takeRequests)
+        .onChange(of: session.requestedSection) { takeRequests() }
+        .onChange(of: session.requestedDevice) { takeRequests() }
         .task(id: session.refreshToken) { await overview.run() }
     }
 
-    private func takeRequestedSection() {
-        guard let section = session.requestedSection else { return }
-        session.requestedSection = nil
+    /// The root: account card, tiles, Manage, In the web console.
+    private var dashboard: some View {
+        List {
+            ConsoleDashboardList(session: session, overview: overview) { section in open(section) }
+        }
+        .listStyle(.insetGrouped)
+        .denseList()
+        .contentMargins(.top, WTSpace.s, for: .scrollContent)
+        .navigationTitle(s("window.title"))
+        .adaptiveTitleDisplay()
+        .refreshable {
+            session.refresh()
+            await overview.refresh()
+        }
+    }
+
+    private func open(_ section: ConsoleSection) {
         if sizeClass == .regular {
             selection = section
             path = NavigationPath()
         } else {
-            path = NavigationPath()
             path.append(section)
         }
     }
 
-    @ViewBuilder private var compactRows: some View {
-        Section {
-            header.denseRow()
-        }
-        Section {
-            ForEach(nativeIOSSections) { section in
-                NavigationLink(value: section) { Label(s(section.titleKey), systemImage: section.symbol) }
-                    .accessibilityIdentifier("console-" + section.rawValue)
-                    .font(.callout)
-                    .denseRow()
+    private func takeRequests() {
+        if let section = session.requestedSection {
+            session.requestedSection = nil
+            path = NavigationPath()
+            if sizeClass == .regular {
+                selection = section
+            } else {
+                path.append(section)
             }
         }
-        Section(ConsoleTabText.inBrowser(s)) {
-            ForEach(browserIOSSections) { section in browserRow(section).font(.callout).denseRow() }
+        if let device = session.requestedDevice {
+            session.requestedDevice = nil
+            path = NavigationPath()
+            if sizeClass == .regular {
+                selection = .devices
+            } else {
+                path.append(ConsoleSection.devices)
+            }
+            path.append(device)
         }
     }
 
     @ViewBuilder private var sidebarRows: some View {
         ForEach(nativeIOSSections) { section in
-            Label(s(section.titleKey), systemImage: section.symbol).tag(section)
+            WTIconRow(s(section.titleKey), symbol: section.symbol, tint: ConsoleDashboardList.tint(section))
+                .tag(section)
+                .accessibilityIdentifier("console-" + section.rawValue)
         }
         Section(ConsoleTabText.inBrowser(s)) {
-            ForEach(browserIOSSections) { section in browserRow(section) }
+            ForEach(browserIOSSections) { section in ConsoleBrowserRow(session: session, section: section) }
         }
-    }
-
-    private func browserRow(_ section: ConsoleSection) -> some View {
-        Button {
-            if let page = section.webPage { session.open(page) }
-        } label: {
-            HStack {
-                Label(s(section.titleKey), systemImage: section.symbol).foregroundStyle(.primary)
-                Spacer()
-                Image(systemName: "arrow.up.forward.app")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(s("nav.opensInBrowser"))
-            }
-        }
-    }
-
-    /// The account name and devices online.
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(session.email.isEmpty ? s("window.title") : session.email)
-                .font(.callout.weight(.semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if let summary = overview.summary.value {
-                Text(s("overview.devicesValue", ["online": "\(summary.peersOnline)", "total": "\(summary.peersTotal)"]))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private func screen(_ section: ConsoleSection) -> some View {
@@ -202,18 +195,27 @@ struct ConsoleSignInScreen: View {
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 10) {
-                    Image(systemName: "network.badge.shield.half.filled")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.tint)
-                        .accessibilityHidden(true)
-                    Text(s("signin.title")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                // The explanatory card (Reminders): what signing in here does.
+                VStack(spacing: WTSpace.m) {
+                    WTIconCircle("rectangle.3.group.fill", tint: .exit, size: 56, gradient: true)
+                    Text(s("signin.title"))
+                        .font(.title3.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(s("signin.tunnelNote"))
+                        .font(WTType.body)
+                        .foregroundStyle(WTColor.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let notice = session.notice, model.step == .credentials {
-                        Label(notice, systemImage: "info.circle").foregroundStyle(.secondary)
+                        Label(notice, systemImage: "info.circle")
+                            .font(WTType.body)
+                            .foregroundStyle(WTColor.textSecondary)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .listRowBackground(Color.clear)
+                .wtCard()
+                .dashboardRow(bottom: 0)
             }
             content
             if let error = model.error {
@@ -221,13 +223,11 @@ struct ConsoleSignInScreen: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                         .accessibilityLabel(error)
+                    WTGetHelpButton(s("common.getHelp"))
                 }
             }
             if let info = model.info {
-                Section { Label(info, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
-            }
-            Section {
-                Text(s("signin.tunnelNote")).font(.footnote).foregroundStyle(.secondary)
+                Section { Label(info, systemImage: "checkmark.circle").foregroundStyle(WTColor.textSecondary) }
             }
         }
         .disabled(model.busy)
@@ -258,8 +258,13 @@ struct ConsoleSignInScreen: View {
             }
             Section {
                 submitButton(s("signin.submit"))
-                Button(s("signin.forgot")) { model.startReset() }
-                Button(s("signin.browser")) { session.open(.login) }
+                    .dashboardRow(bottom: WTSpace.s)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: WTSpace.l) { secondaryLinks }
+                    VStack(spacing: WTSpace.s) { secondaryLinks }
+                }
+                .frame(maxWidth: .infinity)
+                .dashboardRow(bottom: 0)
             }
         case .code(let method, let last4, _):
             Section {
@@ -276,6 +281,9 @@ struct ConsoleSignInScreen: View {
             }
             Section {
                 submitButton(s("signin.code.verify"))
+                    .dashboardRow(bottom: WTSpace.s)
+            }
+            Section {
                 if method != "totp" {
                     Button(s("signin.code.resend")) { Task { await model.resendCode() } }
                 }
@@ -298,15 +306,29 @@ struct ConsoleSignInScreen: View {
             }
             Section {
                 submitButton(s("signin.submit"))
+                    .dashboardRow(bottom: WTSpace.s)
+            }
+            Section {
                 Button(s("signin.back")) { model.back() }
             }
         case .passkey:
             Section {
                 Text(s("signin.passkey.body"))
-                Button(s("signin.passkey.open")) { model.openPasskeyInBrowser() }
-                Button(s("signin.back")) { model.back() }
             } header: {
                 Text(s("signin.passkey.title"))
+            }
+            Section {
+                Button {
+                    model.openPasskeyInBrowser()
+                } label: {
+                    Text(s("signin.passkey.open")).font(.headline).frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .controlSize(.large)
+                .wtProminentButton(tint: WTColor.accent)
+                .dashboardRow(bottom: WTSpace.s)
+            }
+            Section {
+                Button(s("signin.back")) { model.back() }
             }
         case .reset:
             PasswordResetSection(model: model.reset) { message in model.finishReset(message: message) } cancel: {
@@ -315,17 +337,31 @@ struct ConsoleSignInScreen: View {
         }
     }
 
+    /// The screen's one prominent button.
     private func submitButton(_ title: String) -> some View {
         Button {
             Task { await model.submit() }
         } label: {
-            HStack {
-                Text(title).fontWeight(.semibold)
-                Spacer()
-                if model.busy { ProgressView() }
+            HStack(spacing: WTSpace.s) {
+                if model.busy { ProgressView().tint(.white) }
+                Text(title)
             }
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: 32)
         }
+        .controlSize(.large)
+        .wtProminentButton(tint: WTColor.accent)
         .disabled(!model.canSubmit)
+        .accessibilityIdentifier("consoleSignInSubmit")
+    }
+
+    /// "Forgot password?" and "Use browser": plain buttons (bordered when
+    /// the user asked for button shapes).
+    @ViewBuilder private var secondaryLinks: some View {
+        Button(s("signin.forgot")) { model.startReset() }
+            .modifier(LinkButtonStyle())
+        Button(s("signin.browser")) { session.open(.login) }
+            .modifier(LinkButtonStyle())
     }
 
     private func codePrompt(method: String, last4: String) -> String {
@@ -336,6 +372,18 @@ struct ConsoleSignInScreen: View {
             return s("signin.code.email")
         default:
             return s("signin.code.totp")
+        }
+    }
+}
+
+private struct LinkButtonStyle: ViewModifier {
+    @Environment(\.accessibilityShowButtonShapes) private var shapes
+
+    func body(content: Content) -> some View {
+        if shapes {
+            content.buttonStyle(.bordered).font(WTType.body)
+        } else {
+            content.buttonStyle(.borderless).font(WTType.body)
         }
     }
 }
@@ -382,6 +430,7 @@ struct PasswordResetSection: View {
             }
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                WTGetHelpButton(s("common.getHelp"))
             }
             if model.stage != .done {
                 Button(s("signin.back")) {

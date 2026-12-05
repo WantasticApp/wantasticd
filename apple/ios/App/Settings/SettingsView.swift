@@ -24,26 +24,36 @@ struct SettingsView: View {
     private var s: IOSStrings { model.strings }
 
     var body: some View {
-        Form {
+        List {
             accounts
             consoleSection
             Section(s("settings.privacy")) {
-                Group {
-                    Button(s("settings.declaration")) { showDeclaration = true }
-                    Button(s("settings.privacyPolicy")) { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.privacyPolicyURL)) }
-                    Button(s("settings.terms")) { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.termsURL)) }
+                Button { showDeclaration = true } label: {
+                    WTIconRow(s("settings.declaration"), symbol: "hand.raised.fill", tint: .direct) { chevron }
+                }
+                .buttonStyle(.plain)
+                .settingsRow()
+                Button { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.privacyPolicyURL)) } label: {
+                    WTIconRow(s("settings.privacyPolicy"), symbol: "lock.doc.fill", tint: .direct) { external }
+                }
+                .settingsRow()
+                Button { safari = IdentifiedURL(url: ConsoleLink.marked(DataDeclaration.termsURL)) } label: {
+                    WTIconRow(s("settings.terms"), symbol: "doc.text.fill", tint: .direct) { external }
                 }
                 .settingsRow()
             }
             diagnosticsSection
             Section(s("settings.language")) {
-                Button(s("settings.languageChange")) {
+                Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                } label: {
+                    WTIconRow(s("settings.languageChange"), symbol: "character.bubble.fill", tint: .exit) { external }
                 }
                 .settingsRow()
             }
             about
         }
+        .listStyle(.insetGrouped)
         .denseList()
         .navigationTitle(s("settings.title"))
         .adaptiveTitleDisplay()
@@ -91,25 +101,31 @@ struct SettingsView: View {
         Section {
             if up && !model.controller.accounts.isEmpty {
                 ForEach(model.controller.accounts) { account in
+                    let name = account.name.isEmpty ? account.id : account.name
                     Button {
                         if !account.active { Task { await model.useAccount(account.id) } }
                     } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(account.name.isEmpty ? account.id : account.name).foregroundStyle(.primary)
-                                if account.pending {
-                                    Text(s("settings.pending")).font(.caption).foregroundStyle(.secondary)
-                                } else if !account.address.isEmpty {
-                                    Text(s.ltr(account.address)).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                }
+                        HStack(spacing: WTSpace.m) {
+                            WTInitialsCircle(name)
+                            Text(name).font(WTType.rowTitle.weight(.semibold)).foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: WTSpace.s)
+                            if account.pending {
+                                Text(s("settings.pending")).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary)
+                            } else if !account.address.isEmpty {
+                                Text(s.ltr(account.address)).font(WTType.rowDetail.monospaced())
+                                    .foregroundStyle(WTColor.textSecondary)
                             }
-                            Spacer()
-                            if account.active {
-                                Image(systemName: "checkmark").foregroundStyle(.tint)
-                                    .accessibilityLabel(s("settings.active"))
-                            }
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(WTColor.accent)
+                                .opacity(account.active ? 1 : 0)
+                                .accessibilityLabel(s("settings.active"))
+                                .accessibilityHidden(!account.active)
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .swipeActions {
                         if !account.active {
                             Button(s("settings.remove"), role: .destructive) { removing = account }
@@ -122,17 +138,52 @@ struct SettingsView: View {
                     .accessibilityAddTraits(account.active ? .isSelected : [])
                     .settingsRow()
                 }
-                Button(s("settings.addAccount"), systemImage: "plus") { Task { await model.addAccount() } }
-                    .settingsRow()
+                Button { Task { await model.addAccount() } } label: {
+                    WTIconRow(s("settings.addAccount"), symbol: "plus", tint: .exit, titleColor: WTColor.accent)
+                }
+                .buttonStyle(.plain)
+                .settingsRow()
             } else if let active = model.controller.accounts.first(where: \.active) {
-                LabeledContent(s("settings.active"), value: active.name)
-                    .settingsRow()
+                HStack(spacing: WTSpace.m) {
+                    WTInitialsCircle(active.name)
+                    Text(active.name).font(WTType.rowTitle.weight(.semibold))
+                    Spacer()
+                    Text(s("settings.active")).font(WTType.rowDetail).foregroundStyle(WTColor.textSecondary)
+                }
+                .accessibilityElement(children: .combine)
+                .settingsRow()
             }
         } header: {
             Text(s("settings.accounts"))
         } footer: {
-            if !up { Text(s("settings.accountsConnect")) }
+            // Only when there is something to say (an empty footer still
+            // adds a gap before Console).
+            let error = model.errorContext == .accounts ? model.errorMessage : nil
+            if !up || error != nil {
+                VStack(alignment: .leading, spacing: WTSpace.xs) {
+                    if !up { Text(s("settings.accountsConnect")) }
+                    // Account op errors stay under the section they came from.
+                    if let error {
+                        Text(error).foregroundStyle(WTColor.danger)
+                        WTGetHelpButton(s("help.get"))
+                    }
+                }
+            }
         }
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.forward")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color(uiColor: .tertiaryLabel))
+            .flipsForRightToLeftLayoutDirection(true)
+            .accessibilityHidden(true)
+    }
+
+    private var external: some View {
+        Image(systemName: "arrow.up.forward.app")
+            .foregroundStyle(WTColor.textSecondary)
+            .accessibilityHidden(true)
     }
 
     // MARK: Console
@@ -141,14 +192,28 @@ struct SettingsView: View {
         Section {
             Group {
                 if let console = model.console, console.phase == .signedIn {
-                    LabeledContent(s("settings.console"), value: s("settings.consoleSignedIn", ["email": s.ltr(console.email)]))
+                    WTIconRow(s("settings.consoleSignedIn", ["email": s.ltr(console.email)]), symbol: "person.fill",
+                              tint: .relay)
+                        .accessibilityElement(children: .combine)
                 } else {
-                    LabeledContent(s("settings.console"), value: s("settings.consoleSignedOut"))
+                    Button { model.openConsole() } label: {
+                        WTIconRow(s("settings.console"), symbol: "person.fill", tint: .relay) {
+                            Text(s("settings.consoleSignedOut")).font(WTType.rowDetail)
+                                .foregroundStyle(WTColor.textSecondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
-                Button(s("settings.deleteAccount"), role: .destructive) { model.showAccountDeletion() }
-                    .accessibilityIdentifier("settingsDeleteAccount")
+                // App Review 5.1.1(v): never more than one tap away.
+                Button(role: .destructive) { model.showAccountDeletion() } label: {
+                    WTIconRow(s("settings.deleteAccount"), symbol: "trash.fill", tint: .danger, titleColor: WTColor.danger)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settingsDeleteAccount")
             }
             .settingsRow()
+        } header: {
+            Text(s("settings.console"))
         } footer: {
             Text(s("settings.deleteAccountFooter"))
         }
@@ -158,30 +223,37 @@ struct SettingsView: View {
 
     private var diagnosticsSection: some View {
         Section {
-            Group {
-                Button {
-                    Task { await buildDiagnostics(); if let diagnostics { Clipboard.copy(diagnostics) } }
-                } label: {
-                    Label(s("settings.copyDiagnostics"), systemImage: "doc.on.doc")
-                }
-                if let diagnostics {
-                    ShareLink(item: DiagnosticsFile(text: diagnostics), preview: SharePreview("wantastic-diagnostics.txt")) {
-                        Label(s("settings.shareDiagnostics"), systemImage: "square.and.arrow.up")
-                    }
-                } else {
-                    Button {
-                        Task { await buildDiagnostics() }
-                    } label: {
-                        HStack {
-                            Label(buildingDiagnostics ? s("settings.diagnosticsPreparing") : s("settings.shareDiagnostics"),
-                                  systemImage: "square.and.arrow.up")
-                            if buildingDiagnostics { Spacer(); ProgressView() }
-                        }
-                    }
-                    .disabled(buildingDiagnostics)
-                }
-                Button(s("settings.resetVPN"), role: .destructive) { confirmReset = true }
+            Button {
+                Task { await buildDiagnostics(); if let diagnostics { Clipboard.copy(diagnostics) } }
+            } label: {
+                WTIconRow(s("settings.copyDiagnostics"), symbol: "doc.on.doc.fill", tint: .devices)
             }
+            .buttonStyle(.plain)
+            .settingsRow()
+            if let diagnostics {
+                ShareLink(item: DiagnosticsFile(text: diagnostics), preview: SharePreview("wantastic-diagnostics.txt")) {
+                    WTIconRow(s("settings.shareDiagnostics"), symbol: "square.and.arrow.up.fill", tint: .devices)
+                }
+                .buttonStyle(.plain)
+                .settingsRow()
+            } else {
+                Button {
+                    Task { await buildDiagnostics() }
+                } label: {
+                    WTIconRow(buildingDiagnostics ? s("settings.diagnosticsPreparing") : s("settings.shareDiagnostics"),
+                              symbol: "square.and.arrow.up.fill", tint: .devices) {
+                        if buildingDiagnostics { ProgressView() }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(buildingDiagnostics)
+                .settingsRow()
+            }
+            Button(role: .destructive) { confirmReset = true } label: {
+                WTIconRow(s("settings.resetVPN"), symbol: "arrow.counterclockwise", tint: .danger,
+                          titleColor: WTColor.danger)
+            }
+            .buttonStyle(.plain)
             .settingsRow()
         } header: {
             Text(s("settings.diagnostics"))
@@ -200,29 +272,39 @@ struct SettingsView: View {
 
     private var about: some View {
         Section(s("settings.about")) {
-            Group {
-                let info = Bundle.main.infoDictionary
-                LabeledContent(s("settings.version"),
-                               value: "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))")
-                LabeledContent(s("settings.core"), value: coreVersion)
-                if let memory, memory.ok {
-                    LabeledContent(s("settings.memory"), value: s("settings.memoryValue", [
-                        "used": s.bytes(memory.physFootprint), "left": s.bytes(memory.available),
-                    ]))
-                }
-                Button(s("settings.licenses")) {
-                    if let url = URL(string: "https://github.com/ispapp/wantasticd") { safari = IdentifiedURL(url: url) }
-                }
+            let info = Bundle.main.infoDictionary
+            valueRow(s("settings.version"), symbol: "info",
+                     value: "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))")
+            valueRow(s("settings.core"), symbol: "gearshape.fill", value: coreVersion)
+            if let memory, memory.ok {
+                valueRow(s("settings.memory"), symbol: "memorychip.fill", value: s("settings.memoryValue", [
+                    "used": s.bytes(memory.physFootprint), "left": s.bytes(memory.available),
+                ]))
             }
+            Button {
+                if let url = URL(string: "https://github.com/ispapp/wantasticd") { safari = IdentifiedURL(url: url) }
+            } label: {
+                WTIconRow(s("settings.licenses"), symbol: "text.book.closed.fill", tint: .exitOff) { chevron }
+            }
+            .buttonStyle(.plain)
             .settingsRow()
         }
+    }
+
+    private func valueRow(_ title: String, symbol: String, value: String) -> some View {
+        WTIconRow(title, symbol: symbol, tint: .exitOff) {
+            Text(value).font(WTType.rowTitle).foregroundStyle(WTColor.textSecondary).lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .accessibilityElement(children: .combine)
+        .settingsRow()
     }
 }
 
 private extension View {
-    /// A Settings row: callout text, dense padding.
+    /// A Settings row: dense padding.
     func settingsRow() -> some View {
-        font(.callout).denseRow()
+        denseRow()
     }
 }
 

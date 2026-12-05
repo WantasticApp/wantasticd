@@ -96,6 +96,13 @@ public enum PeerList {
         return s("peers.handshake", ["time": s.relative(min(date, now), now: now)])
     }
 
+    /// The last handshake's age alone ("26s ago"), for a row's second line.
+    public static func handshakeAge(_ p: PeerInfo, now: Date = Date(), _ s: IOSStrings) -> String {
+        guard p.lastHandshake > 0 else { return s("peers.never") }
+        let date = Date(timeIntervalSince1970: TimeInterval(p.lastHandshake))
+        return s.relative(min(date, now), now: now, narrow: true)
+    }
+
     /// "12 ms" or "No reply" for a ping result.
     public static func pingText(_ r: PingResult?, _ s: IOSStrings) -> String? {
         guard let r, r.sent > 0 else { return nil }

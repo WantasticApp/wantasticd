@@ -301,7 +301,7 @@ final class WantasticiOSUITests: XCTestCase {
         }
 
         // Console: overview, devices, account (deletion up to the last step,
-        // then cancel), billing.
+        // then cancel).
         openTab(2, marker: consoleMarker)
         consoleMarker.tap()
         XCTAssertTrue(text("SSH session on home-router").waitForExistence(timeout: 10))
@@ -313,12 +313,8 @@ final class WantasticiOSUITests: XCTestCase {
         app.buttons["console-account"].tap()
         walkAccountDeletionAndCancel()
         back()
-        // On an SE the Manage list's last row starts below the fold.
-        reveal(app.buttons["console-billing"])
-        app.buttons["console-billing"].tap()
-        XCTAssertTrue(app.navigationBars["Billing"].waitForExistence(timeout: 10))
-        XCTAssertTrue(text("Standard").waitForExistence(timeout: 10))
-        back()
+        // No Billing screen: Account carries the plan and the web button.
+        XCTAssertFalse(app.buttons["console-billing"].exists)
         // The dashboard tiles open their sections.
         wait(app.buttons["consoleTileDevices"], "label CONTAINS '6'", timeout: 10)
         app.buttons["consoleTileDevices"].tap()

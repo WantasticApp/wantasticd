@@ -58,6 +58,11 @@ targets:
     scheme: {}
     sources:
       - path: App
+      # The iOS UI fixtures' fake tunnel, shared by the Mac window's
+      # fixtures (Debug only: the file is wrapped in #if DEBUG).
+      - path: ios/App/Support/UITestFixtures.swift
+      # The device pages' fixture snapshots, shared the same way.
+      - path: ios/App/Support/DeviceFixtures.swift
       # The privacy manifest (required-reason APIs the Go runtime calls,
       # collected data), kept once in docs/app-store for both bundles.
       - path: ../docs/app-store/PrivacyInfo.xcprivacy
@@ -70,6 +75,16 @@ targets:
         product: WantasticTray
       - package: WantasticPackage
         product: WantasticConsole
+      - package: WantasticPackage
+        product: WantasticConsoleAPI
+      - package: WantasticPackage
+        product: WantasticAppModel
+      - package: WantasticPackage
+        product: WantasticDevicePages
+      - package: WantasticPackage
+        product: WantasticTerminal
+      - package: WantasticPackage
+        product: WantasticMacUI
       - package: WantasticPackage
         product: WantasticControl
       - package: WantasticPackage
@@ -85,6 +100,10 @@ targets:
       properties:
         CFBundleDisplayName: Wantastic
         CFBundleName: Wantastic
+        # The five languages the app's own catalogs carry: AppKit then
+        # mirrors the window for Arabic (MAC_MAIN_WINDOW.md section 12.3).
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, fr, ar, es, de]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.utilities
@@ -103,6 +122,10 @@ targets:
         # reach the router. RUNNING.md, "Local network access", shows how to
         # check.
         NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
+        # Deep links into the main window (MAC_MAIN_WINDOW.md section 13.2).
+        CFBundleURLTypes:
+          - CFBundleURLName: app.wantastic.mac
+            CFBundleURLSchemes: [wantastic]
     entitlements:
       path: App/Wantastic.entitlements
       properties:
@@ -225,6 +248,11 @@ targets:
         product: WantasticTray
       - package: WantasticPackage
         product: WantasticTunnel
+      # Device pages and the native SSH terminal (MAC_MAIN_WINDOW.md 7.4, 9).
+      - package: WantasticPackage
+        product: WantasticDevicePages
+      - package: WantasticPackage
+        product: WantasticTerminal
       - sdk: CoreFoundation.framework
       - sdk: Security.framework
       - sdk: NetworkExtension.framework
@@ -259,6 +287,9 @@ targets:
         # WireGuard and Go's TLS: standard encryption, as the Mac app.
         ITSAppUsesNonExemptEncryption: true
         NSLocalNetworkUsageDescription: Wantastic connects directly to your other devices on this network, and asks your router to open a port for faster direct connections.
+        # A device page offers Screen Share and Remote Desktop only when an
+        # app on this iPhone opens vnc:// or rdp:// (MAC_MAIN_WINDOW.md 9).
+        LSApplicationQueriesSchemes: [vnc, rdp]
         # No UIBackgroundModes: the extension carries the tunnel (2.5.4).
     entitlements:
       path: ios/App/Wantastic.entitlements

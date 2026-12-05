@@ -224,15 +224,11 @@ public struct WTGlassContainer<Content: View>: View {
     }
 
     public var body: some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             GlassEffectContainer { content }
         } else {
             content
         }
-        #else
-        content
-        #endif
     }
 }
 
@@ -241,15 +237,11 @@ private struct WTGlassID: ViewModifier {
     let namespace: Namespace.ID
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             content.glassEffectID(id, in: namespace)
         } else {
             content
         }
-        #else
-        content
-        #endif
     }
 }
 
@@ -260,15 +252,11 @@ private struct WTGlass<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *), !reduceTransparency {
+        if #available(iOS 26.0, macOS 26.0, *), !reduceTransparency {
             content.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
         } else {
             fallback(content)
         }
-        #else
-        fallback(content)
-        #endif
     }
 
     @ViewBuilder private func fallback(_ content: Content) -> some View {
@@ -299,8 +287,7 @@ private struct WTGlassOnColour<S: Shape>: ViewModifier {
         // The base under the content (content draws above the glass), so the
         // glyph's contrast never depends on what the glass shows through.
         let based = content.background(base.opacity(reduceTransparency ? 1 : 0.8), in: shape)
-        #if os(iOS)
-        if #available(iOS 26.0, *), !reduceTransparency {
+        if #available(iOS 26.0, macOS 26.0, *), !reduceTransparency {
             if let id, let namespace {
                 based.glassEffect(Glass.clear.interactive(interactive), in: shape)
                     .glassEffectID(id, in: namespace)
@@ -312,9 +299,6 @@ private struct WTGlassOnColour<S: Shape>: ViewModifier {
         } else {
             fallback(based)
         }
-        #else
-        fallback(based)
-        #endif
     }
 
     @ViewBuilder private func fallback(_ content: some View) -> some View {
@@ -334,8 +318,7 @@ private struct WTButton: ViewModifier {
     let tint: Color?
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             if prominent {
                 content.buttonStyle(.glassProminent).tint(tint)
             } else {
@@ -344,9 +327,6 @@ private struct WTButton: ViewModifier {
         } else {
             fallback(content)
         }
-        #else
-        fallback(content)
-        #endif
     }
 
     @ViewBuilder private func fallback(_ content: Content) -> some View {

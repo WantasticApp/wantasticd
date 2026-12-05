@@ -281,6 +281,11 @@ public final class ConsoleSession {
     /// (`client=app-ios` / `app-mac`, I-D4), so the visit shows no purchase
     /// UI. The endpoints' base is always the console, staging included.
     public func open(_ page: WebPage) {
+        if page == .billing {
+            // Unmarked: the console keeps app sessions away from checkout.
+            host?.open(services.endpoints.web(page))
+            return
+        }
         host?.open(ConsoleLink.marked(services.endpoints.web(page), force: true))
     }
 

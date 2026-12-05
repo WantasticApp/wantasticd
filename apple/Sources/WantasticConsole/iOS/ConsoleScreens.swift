@@ -518,6 +518,20 @@ struct AccountScreen: View {
                     if let last = account.lastLogin { LabeledContent(s("account.lastLogin"), value: s.date(last)) }
                     Button(s("account.editInBrowser")) { session.open(.accountProfile) }
                 }
+                // Plans are bought on the web (owner decision 2026-12-05):
+                // one button to the billing page, no Billing screen.
+                Section {
+                    let free = (store.subscription.value?.tier ?? account.tier) == .free
+                    Button { session.open(.billing) } label: {
+                        WTIconRow(free ? s("account.upgrade") : s("account.manageSubscription"), symbol: "creditcard", tint: .relay) {
+                            Image(systemName: "arrow.up.forward.app").foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("account-billing")
+                } footer: {
+                    Text(s("account.billingNote"))
+                }
                 Section {
                     Button { Task { await session.signOut() } } label: {
                         WTIconRow(s("account.signOut"), symbol: "rectangle.portrait.and.arrow.right", tint: .exitOff)

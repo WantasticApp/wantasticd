@@ -293,6 +293,9 @@ public struct PeerMenuEntry: Equatable, Sendable {
     public var detail: String
     public var vpnIP: String
     public var publicIP: String
+    /// Keys the device's quick actions (Screen Share, Remote Desktop, SSH).
+    public var publicKey: String = ""
+    public var name: String = ""
 }
 
 /// Every peer except the server, direct ones first, with the latency of the
@@ -319,7 +322,9 @@ public func buildPeerMenuEntries(_ peers: [PeerInfo], latency: [String: PingResu
             tooltip: s("peer.tooltip"),
             detail: "\(handshake) · ↓ \(trayBytes(p.rxBytes)) ↑ \(trayBytes(p.txBytes))",
             vpnIP: p.assignedIP.trimmingCharacters(in: .whitespaces),
-            publicIP: endpointHost(p.endpoint))
+            publicIP: endpointHost(p.endpoint),
+            publicKey: p.publicKey,
+            name: peerLabel(p))
     }
 }
 
@@ -353,4 +358,22 @@ private func isIPv4(_ s: String) -> Bool {
 
 func abbreviatePeerKey(_ key: String) -> String {
     key.count <= 12 ? key : String(key.prefix(8)) + "…"
+}
+
+/// One quick action in a device's tray submenu.
+public struct TrayQuickAction {
+    public var title: String
+    public var symbol: String
+    public var enabled: Bool
+    /// Why it is disabled, or what it does.
+    public var help: String
+    public var perform: () -> Void
+
+    public init(title: String, symbol: String, enabled: Bool = true, help: String = "", perform: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.enabled = enabled
+        self.help = help
+        self.perform = perform
+    }
 }

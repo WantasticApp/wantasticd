@@ -79,8 +79,14 @@ shows `true`.
    build; `/Applications` avoids a second copy being registered from
    DerivedData) and open it:
    `ditto build/Debug/Wantastic.app /Applications/Wantastic.app && open /Applications/Wantastic.app`.
-   There is no Dock icon and no window: the Wantastic logo appears in the
-   menu bar.
+   The Wantastic logo appears in the menu bar and, on a launch by the user
+   (Finder, Dock, Spotlight, `open`), the main window opens on Home
+   (MAC_MAIN_WINDOW.md). A login-item launch stays in the menu bar.
+   Opening the app again (Dock click, double-click, `open -a Wantastic`) or
+   the tray's **Open Wantastic** (⌘O in its menu) brings the window back.
+   Closing the window returns the app to menu-bar only (no Dock icon); the
+   tunnel is unaffected. ⌘Q in the window asks: quit completely (stops the
+   VPN, as the tray's Quit) or keep running in the menu bar.
 2. First launch shows the data declaration window ("Your data and
    Wantastic", guideline 5.4) and nothing else: no menu-bar item, no claim
    key, no network request, no VPN configuration. **Continue** records the
@@ -146,6 +152,41 @@ and remove the App Group container
 configuration and the device key, so this signs the Mac out). To see the
 data declaration again, also run
 `defaults delete app.wantastic.mac dataDeclaration.acceptedVersion`.
+
+## The main window and its fixtures
+
+The window (Home, Peers, Devices with device pages and tools, Console,
+Settings ⌘,) is `Sources/WantasticMacUI`, hosted by `App/MainWindowController.swift`.
+The device pages read the hub's stored WUSP snapshot (one `GetDeviceState`
+when a page opens, one `SyncDeviceState` on Refresh, no timers). SSH opens a
+native terminal window (SwiftTerm 1.11.2 + swift-nio-ssh 0.15.3; Ed25519/ECDSA
+host keys, curve25519 key exchange and AES-GCM only); Screen Share opens
+`vnc://`, Remote Desktop a `.rdp` file in Microsoft's Windows App.
+
+Xcode builds the SwiftPM build-tool plugins of the terminal dependencies
+only after they are trusted; from the command line add
+`-skipPackagePluginValidation` to `xcodebuild`.
+
+Debug builds carry UI fixtures (no tunnel, Keychain, console or defaults are
+touched). Launch the built binary directly:
+
+```sh
+A=/tmp/wantastic-dd-mac/Build/Products/Debug/Wantastic.app/Contents/MacOS/Wantastic
+"$A" -UITestFixtures -UITestConnected -UITestLight -UITestSelect home      # prints WANTASTIC_WINDOW_ID=<n>
+"$A" -UITestFixtures -UITestConnected -UITestDark -UITestDevice p3 -UITestTab wifi
+WANTASTIC_LANG=ar "$A" -AppleLanguages '(ar)' -UITestFixtures -UITestConnected -UITestSelect home
+screencapture -l <n> -o shot.png
+```
+
+While the screen is locked `screencapture` records black. Then let the
+window draw itself: add `-UITestSnapshot <name>.png` (and optionally
+`-UITestSnapshotDelay <s>`, `-UITestWindowSize <w>x<h>`); the app writes the
+PNG to its container's `tmp` folder, prints `WANTASTIC_SNAPSHOT=<path>` and
+quits. Vibrant parts (sidebar selection, toolbar switch, search field) do
+not draw this way.
+
+Put `-AppleLanguages` first: a flag without a value (`-UITestFixtures`)
+would otherwise take the next argument as its value.
 
 ## Sign in
 

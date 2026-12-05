@@ -1,0 +1,4 @@
+/* The app name in every language (the bundle then offers these
+   localizations, so AppKit mirrors the window for Arabic). */
+"CFBundleDisplayName" = "Wantastic";
+"CFBundleName" = "Wantastic";

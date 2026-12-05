@@ -7,19 +7,19 @@ import WantasticConsoleAPI
 
 /// Overview: devices online/total (live), traffic, fleet uptime (days with
 /// data only), recent activity, plan, and "This Mac".
-struct OverviewView: View {
+public struct OverviewView: View {
     let session: ConsoleSession
     let showDevice: (String) -> Void
     @State private var store: OverviewStore
     @Environment(\.consoleStrings) private var s
 
-    init(session: ConsoleSession, showDevice: @escaping (String) -> Void) {
+    public init(session: ConsoleSession, showDevice: @escaping (String) -> Void) {
         self.session = session
         self.showDevice = showDevice
         _store = State(initialValue: OverviewStore(session: session))
     }
 
-    var body: some View {
+    public var body: some View {
         LoadableContent(data: store.summary, retry: { await store.refresh() }) { summary in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {

@@ -106,6 +106,10 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
     private let firewallNotice = NSMenuItem()
     private let nativeConsole = NSMenuItem()
 
+    /// A device's quick actions in its Peers submenu (Screen Share, Remote
+    /// Desktop, SSH, its page), from the app: only the kinds the device
+    /// reports, each with whether this Mac can reach it now.
+    public var quickActions: ((_ entry: PeerMenuEntry) -> [TrayQuickAction])?
     /// Opens the native console window ("Open Wantastic…"); set by the app.
     /// While nil the item is hidden.
     public var openConsoleWindow: (() -> Void)? {
@@ -175,6 +179,15 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         toggleView.style = .hero
         native(exitRoot, s("exit.off"), tip: s("exit.root.tooltip"), in: menu)
         exitRoot.submenu = exitMenu
+        // "Open Wantastic": the main window, right under the connection
+        // controls (⌘O while the menu is open). Hidden until the app sets
+        // `openConsoleWindow`.
+        native(nativeConsole, s("console.native"), tip: s("console.native.tooltip"), in: menu,
+               action: #selector(openNativeConsole))
+        nativeConsole.keyEquivalent = "o"
+        nativeConsole.keyEquivalentModifierMask = [.command]
+        rootSymbol(nativeConsole, "macwindow")
+        nativeConsole.isHidden = openConsoleWindow == nil
         menu.addItem(statsSeparator)
         row(address, addressView, s("addr.empty"), tip: s("address.tooltip"), in: menu, action: #selector(copyAddress))
         addressView.style = .address
@@ -226,6 +239,10 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         native(moreRoot, s("more"), tip: s("more.tooltip"), in: menu)
         moreRoot.submenu = moreMenu
         rootSymbol(moreRoot, "ellipsis.circle")
+        // Owner rule: help is always one click away.
+        let help = NSMenuItem()
+        native(help, s("help.get"), tip: s("help.tooltip"), in: menu, action: #selector(openHelp))
+        rootSymbol(help, "questionmark.circle")
         native(quit, s("menu.quit"), tip: s("menu.quit.tooltip"), in: menu, action: #selector(quitClicked))
         rootSymbol(quit, "power")
 
@@ -281,11 +298,8 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         native(firewallNotice, s("firewall.stealth"), tip: s("firewall.stealth.tooltip"), in: moreMenu)
         firewallNotice.isEnabled = false
         firewallNotice.isHidden = true
-        // The native console window, when the app provides one; "Open
-        // console" below stays the browser.
-        native(nativeConsole, s("console.native"), tip: s("console.native.tooltip"), in: moreMenu,
-               action: #selector(openNativeConsole))
-        nativeConsole.isHidden = openConsoleWindow == nil
+        // "Open console" stays the browser; the native window is "Open
+        // Wantastic" at the top of the menu.
         native(NSMenuItem(), s("console"), tip: s("console.tooltip", Self.consoleURL), in: moreMenu,
                action: #selector(openConsole))
         // "Show service log" has no file to open in the sandbox; the Go tray
@@ -541,7 +555,11 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
         let detail: TrayRowView
         let vpnIP: NSMenuItem
         let publicIP: NSMenuItem
+        var entry: PeerMenuEntry?
     }
+    /// The quick-action items currently in each peer submenu.
+    private var actionItems: [ObjectIdentifier: [NSMenuItem]] = [:]
+    private var actionHandlers: [NSMenuItem: () -> Void] = [:]
 
     private func syncPeers(_ entries: [PeerMenuEntry]) {
         setHidden(peersEmpty, !entries.isEmpty)
@@ -565,6 +583,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
             native(vpn, "", tip: "", in: sub, action: #selector(copyValue(_:)))
             native(pub, "", tip: "", in: sub, action: #selector(copyValue(_:)))
             item.submenu = sub
+            sub.delegate = self
             peerRows.append(PeerRow(item: item, detail: detail, vpnIP: vpn, publicIP: pub))
         }
         for (i, r) in peerRows.enumerated() {
@@ -575,6 +594,7 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
                 continue
             }
             let e = entries[i]
+            peerRows[i].entry = e
             setTitle(r.item, e.title)
             setTip(r.item, e.tooltip)
             r.detail.text = e.detail
@@ -1041,6 +1061,42 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
 
     // MARK: NSMenuDelegate
 
+    /// Puts the device's quick actions at the top of its submenu.
+    private func fillQuickActions(_ sub: NSMenu, entry: PeerMenuEntry?) {
+        let key = ObjectIdentifier(sub)
+        for item in actionItems[key] ?? [] {
+            actionHandlers[item] = nil
+            sub.removeItem(item)
+        }
+        guard let entry, let actions = quickActions?(entry), !actions.isEmpty else {
+            actionItems[key] = []
+            return
+        }
+        var added: [NSMenuItem] = []
+        for (i, a) in actions.enumerated() {
+            let item = NSMenuItem(title: a.title, action: #selector(runQuickAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.isEnabled = a.enabled
+            item.toolTip = a.help
+            item.image = menuSymbol(a.symbol, size: RowMetrics.rootIconSize, tint: a.enabled ? .labelColor : .tertiaryLabelColor)
+            actionHandlers[item] = a.perform
+            sub.insertItem(item, at: i)
+            added.append(item)
+        }
+        let separator = NSMenuItem.separator()
+        sub.insertItem(separator, at: added.count)
+        added.append(separator)
+        actionItems[key] = added
+    }
+
+    @objc private func runQuickAction(_ sender: NSMenuItem) {
+        actionHandlers[sender]?()
+    }
+
+    @objc private func openHelp() {
+        NSWorkspace.shared.open(URL(string: "https://wantastic.app/docs")!)
+    }
+
     public func menuWillOpen(_ opened: NSMenu) {
         // Size each row to what it shows now (the menu takes the widest).
         for item in opened.items {
@@ -1063,6 +1119,8 @@ public final class TrayMenu: NSObject, NSMenuDelegate {
             setHidden(firewallNotice, FirewallStealth.isOn() != true)
             render()
             startLivePing()
+        } else if let row = peerRows.first(where: { $0.item.submenu === opened }) {
+            fillQuickActions(opened, entry: row.entry)
         } else if opened === exitMenu || opened === accountMenu {
             if opened === accountMenu { refreshAccounts(force: true) }
             Task { await controller.refresh() }

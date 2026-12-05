@@ -307,18 +307,55 @@ final class FixturePortalAPI: PortalAPI, @unchecked Sendable {
     init(thisDeviceKey: String, email: String) {
         self.email = email
         let now = Date()
+        // Same names and order as before (the UI tests read them); the keys
+        // join the fixture tunnel's peers, and the device pages read the
+        // stored snapshots of DeviceFixtures.swift.
+        func device(_ id: String, _ name: String, key: String, ip: String, online: Bool, seen: TimeInterval = 0,
+                    rx: Int64 = 0, tx: Int64 = 0, family: String = "", os: String = "", vendor: String = "",
+                    model: String = "", ports: [DiscoveredPort] = [], winbox: Bool = false, endpoint: String = "",
+                    country: String = "") -> Peer {
+            var p = Peer(id: id, name: name, publicKey: key, assignedIp: ip, isOnline: online,
+                         lastSeenAt: now.addingTimeInterval(-seen), rxBytes: rx, txBytes: tx)
+            p.deviceFamily = family
+            p.clientType = family.isEmpty ? "" : "wantasticd"
+            p.discoveredPorts = ports
+            p.hasWinbox = winbox
+            p.endpoint = endpoint
+            p.endpointCountryCode = country
+            p.endpointCountryName = country == "DE" ? "Germany" : (country == "US" ? "United States" : "")
+            p.createdAt = now.addingTimeInterval(-86_400 * 40)
+            p.viewerCanWrite = true
+            p.notes = id == "p3" ? "Rack 2, top shelf. Uplink on ether1." : ""
+            if !os.isEmpty {
+                p.fingerprint = try? JSONDecoder.console.decode(OSFingerprint.self, from: Data(
+                    #"{"os_family":"\#(os)","vendor":"\#(vendor)","model":"\#(model)"}"#.utf8))
+            }
+            return p
+        }
+        let key = FixtureDeviceAPI.peerKey
         peerList = [
-            Peer(id: "p-this", name: "Alex's iPhone", publicKey: thisDeviceKey, assignedIp: "10.255.0.12", isOnline: true,
-                 lastSeenAt: now, rxBytes: 182_400_000, txBytes: 24_300_000),
-            Peer(id: "p1", name: "nyc-exit", assignedIp: "10.255.0.2", isOnline: true, lastSeenAt: now,
-                 rxBytes: 48_200_000, txBytes: 3_100_000),
-            Peer(id: "p2", name: "paris-vps", assignedIp: "10.255.0.3", isOnline: true, lastSeenAt: now),
-            Peer(id: "p3", name: "home-router", assignedIp: "10.255.0.4", isOnline: true, lastSeenAt: now),
-            Peer(id: "p4", name: "build-server", assignedIp: "10.255.0.5", isOnline: true, lastSeenAt: now),
-            Peer(id: "p5", name: "alex-macbook", assignedIp: "10.255.0.6", isOnline: true, lastSeenAt: now),
-            Peer(id: "p6", name: "nas", assignedIp: "10.255.0.7", isOnline: false, lastSeenAt: now.addingTimeInterval(-5_400)),
-            Peer(id: "p7", name: "old-laptop", assignedIp: "10.255.0.8", isOnline: false,
-                 lastSeenAt: now.addingTimeInterval(-86_400 * 3)),
+            device("p-this", "Alex's iPhone", key: thisDeviceKey, ip: "10.255.0.12", online: true,
+                   rx: 182_400_000, tx: 24_300_000, family: "ios", os: "iOS", vendor: "Apple"),
+            device("p1", "nyc-exit", key: key(1), ip: "10.255.0.2", online: true, rx: 48_200_000, tx: 3_100_000,
+                   family: "linux", os: "Linux", endpoint: "203.0.113.10:41641", country: "US"),
+            device("p2", "paris-vps", key: key(2), ip: "10.255.0.3", online: true, family: "linux", os: "Linux"),
+            device("p3", "home-router", key: key(3), ip: "10.255.0.4", online: true, rx: 220_000_000, tx: 18_000_000,
+                   family: "routeros", os: "RouterOS", vendor: "MikroTik", model: "hAP ax³",
+                   ports: [DiscoveredPort(port: 80, service: "http"), DiscoveredPort(port: 8291, service: "winbox"),
+                           DiscoveredPort(port: 22, service: "ssh")],
+                   winbox: true, endpoint: "198.51.100.7:51820", country: "DE"),
+            device("p4", "build-server", key: key(4), ip: "10.255.0.5", online: true, family: "linux", os: "Ubuntu",
+                   vendor: "Canonical"),
+            device("p5", "alex-macbook", key: key(5), ip: "10.255.0.6", online: true, rx: 5_600_000, tx: 7_900_000,
+                   family: "macos", os: "macOS", vendor: "Apple", model: "MacBook Pro"),
+            device("p6", "nas", key: key(6), ip: "10.255.0.7", online: false, seen: 5_400, family: "linux", os: "Linux"),
+            device("p7", "old-laptop", key: "", ip: "10.255.0.8", online: false, seen: 86_400 * 3),
+            // Added for the device pages: Remote Desktop and a 5G router.
+            device("p8", "design-pc", key: key(7), ip: "10.255.0.10", online: true, family: "windows", os: "Windows",
+                   vendor: "Microsoft"),
+            device("p9", "office-5g", key: key(8), ip: "10.255.0.11", online: true, family: "openwrt", os: "OpenWrt",
+                   vendor: "Quectel", model: "RM520N-GL",
+                   ports: [DiscoveredPort(port: 443, service: "https", isWebpage: true)]),
         ]
     }
 

@@ -8,18 +8,18 @@ import WantasticConsoleAPI
 /// Account: who is signed in, plan and device count, Sign out, and
 /// "Delete account…" (App Review 5.1.1(v)). Profile and security editing
 /// stay in the browser in Phase 1.
-struct AccountView: View {
+public struct AccountView: View {
     let session: ConsoleSession
     @State private var store: AccountStore
     @State private var deletion: AccountDeletion?
     @Environment(\.consoleStrings) private var s
 
-    init(session: ConsoleSession) {
+    public init(session: ConsoleSession) {
         self.session = session
         _store = State(initialValue: AccountStore(session: session))
     }
 
-    var body: some View {
+    public var body: some View {
         LoadableContent(data: store.account, retry: { await store.refresh() }) { account in
             Form {
                 Section {
@@ -83,7 +83,7 @@ private struct IdentifiedDeletion: Identifiable {
 /// to type, the password (not for passwordless accounts), "Keep my account"
 /// as the default and the destructive button enabled only when the email
 /// matches.
-struct DeleteAccountSheet: View {
+public struct DeleteAccountSheet: View {
     @Bindable var model: AccountDeletion
     @Environment(\.dismiss) private var dismiss
     @Environment(\.consoleStrings) private var s
@@ -91,7 +91,11 @@ struct DeleteAccountSheet: View {
 
     enum Field { case email, password }
 
-    var body: some View {
+    public init(model: AccountDeletion) {
+        self.model = model
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label(s("ui.accountDelete.dialogTitle"), systemImage: "exclamationmark.triangle.fill")
                 .font(.title3.bold())
@@ -159,17 +163,17 @@ struct DeleteAccountSheet: View {
 /// Billing: plan and status only. No purchase, price, upgrade button,
 /// checkout, billing portal or link to the web billing page (guidelines
 /// 3.1.1 and 3.1.3; the section has no "Open in browser" either).
-struct BillingView: View {
+public struct BillingView: View {
     let session: ConsoleSession
     @State private var store: AccountStore
     @Environment(\.consoleStrings) private var s
 
-    init(session: ConsoleSession) {
+    public init(session: ConsoleSession) {
         self.session = session
         _store = State(initialValue: AccountStore(session: session))
     }
 
-    var body: some View {
+    public var body: some View {
         LoadableContent(data: store.subscription, retry: { await store.refresh() }) { sub in
             Form {
                 Section {

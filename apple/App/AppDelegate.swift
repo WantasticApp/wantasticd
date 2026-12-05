@@ -1,8 +1,13 @@
 import AppKit
+import NetworkExtension
 import os
 import WantasticConsole
+import WantasticConsoleAPI
 import WantasticControl
+import WantasticDevicePages
 import WantasticKit
+import WantasticMacUI
+import WantasticTerminal
 import WantasticTray
 import WantasticTunnel
 
@@ -16,7 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tray: TrayMenu?
     private var waiter: ClaimWaiter?
     private var declaration: DataDeclarationWindow?
-    private var console: ConsoleWindowController?
+    /// The main window, device, terminal and Settings windows
+    /// (MAC_MAIN_WINDOW.md section 2).
+    private var hub: WindowHub?
     private let logger = Logger(subsystem: "app.wantastic.mac", category: "app")
 
     static func main() {
@@ -39,14 +46,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         #endif
+        #if DEBUG
+        if MacFixture.isOn {
+            startFixtures()
+            return
+        }
+        #endif
+        let launchedAsLoginItem = Self.launchedAsLoginItem()
         if DataDeclaration.isAccepted() {
             start()
+            // A user launch (Finder, Dock, Spotlight) opens the window; a
+            // login-item launch stays in the menu bar (section 2.3, M9).
+            if !launchedAsLoginItem && UserDefaults.standard.object(forKey: "main.showOnLaunch") as? Bool ?? true {
+                showMain()
+            }
             return
         }
         let window = DataDeclarationWindow(mode: .firstUse) { [weak self] in
             guard let self else { return }
             self.declaration = nil
             self.start()
+            // First run: the main window opens after Continue.
+            self.showMain()
         }
         declaration = window
         window.show()
@@ -63,8 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stateDir.map { !Self.isSignedIn(stateDir: $0) } ?? true
         })
         let tray = TrayMenu(controller: controller)
-        tray.openConsoleWindow = { [weak self] in self?.showConsole() }
+        tray.openConsoleWindow = { [weak self] in self?.showMain() }
         tray.openAccountDeletion = { [weak self] in self?.showConsoleAccount() ?? false }
+        tray.quickActions = { [weak self] entry in self?.trayQuickActions(entry) ?? [] }
         self.controller = controller
         self.tray = tray
         signInIfNeeded(controller)
@@ -73,36 +95,225 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         waiter?.cancel()
+        RDPFile.removeAll()
     }
 
-    /// The Dock icon (shown while the console window is open) reopens it.
+    /// Opened again while running (Finder double-click, Dock click,
+    /// `open -a Wantastic`): always the main window (section 2.3).
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if console != nil, !flag { showConsole() }
+        showMain()
         return true
     }
 
-    /// "Open Wantastic…": the native console window, in the tray's language.
-    private func showConsole() {
-        guard DataDeclaration.isAccepted() else { return }
-        if console == nil {
-            let strings = ConsoleStrings(TrayStrings.current.language)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-            console = ConsoleWindowController(strings: strings) { [weak self] in
-                ConsoleSession(services: .live(appVersion: version), strings: strings, host: self)
+    /// Closing the last window keeps the menu-bar app running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Deep links: wantastic://home, peers/<public key>, devices/<id>[/<tab>],
+    /// ssh/<id> (the device's Tools tab: never connects by itself), settings.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first, url.scheme == "wantastic", let hub = windowHub() else { return }
+        let parts = [url.host ?? ""] + url.pathComponents.filter { $0 != "/" }
+        switch parts.first {
+        case "peers":
+            hub.showMain()
+            if parts.count > 1 { hub.model.openPeer(parts[1]) } else { hub.show(.peers) }
+        case "devices", "ssh":
+            hub.showMain()
+            if parts.count > 1 {
+                hub.model.pendingDeviceTab = parts.first == "ssh" ? .tools
+                    : (parts.count > 2 ? DeviceTab(rawValue: parts[2]) : nil)
+                hub.model.openDevice(parts[1])
+            } else {
+                hub.show(.devices)
+            }
+        case "settings": hub.showSettings()
+        default: hub.show(.home)
+        }
+    }
+
+    /// The launch Apple event says whether a login item started the app.
+    private static func launchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == kAEOpenApplication,
+              let value = event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue else { return false }
+        return value == keyAELaunchedAsLogInItem
+    }
+
+    // MARK: Windows
+
+    /// The window hub, made on first use (never before the declaration).
+    private func windowHub() -> WindowHub? {
+        if let hub { return hub }
+        guard let controller, DataDeclaration.isAccepted() || MacFixtureSwitch.isOn else { return nil }
+        let language = TrayStrings.current.language
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        let strings = ConsoleStrings(language)
+        var makeConsole: @MainActor () -> ConsoleSession = { [weak self] in
+            ConsoleSession(services: .live(appVersion: version), strings: strings, host: self)
+        }
+        var makeAPI: @MainActor (ConsoleSession) -> any DeviceAPI = { LiveDeviceAPI(connection: $0.services.connection) }
+        var terminal = TerminalServices.live(appGroup: "group.app.wantastic.mac")
+        #if DEBUG
+        if MacFixture.isOn {
+            makeConsole = { [weak self] in
+                let session = ConsoleSession(services: MacFixture.consoleServices(), strings: strings, host: self)
+                session.signInForUITests(tenantID: "fixture-tenant", email: "alex@example.com")
+                return session
+            }
+            makeAPI = { _ in MacFixtureDeviceAPI() }
+            terminal = .memory()
+        }
+        #endif
+        let model = MainWindowModel(controller: controller, language: language, terminal: terminal,
+                                    makeConsole: makeConsole, makeDeviceAPI: makeAPI)
+        var settingsHooks = SettingsHooks()
+        settingsHooks.resetVPN = { [weak self] in await self?.resetVPNConfiguration() }
+        settingsHooks.deleteAccount = { [weak self] in
+            self?.hub?.show(.account)
+        }
+        settingsHooks.firewallStealth = { FirewallStealth.isOn() == true }
+        settingsHooks.coreVersion = { Self.coreVersion() }
+        let hub = WindowHub(model: model, settingsHooks: settingsHooks)
+        model.hooks.showDeclaration = { [weak self] in self?.showDeclarationReview() }
+        hub.showDeclaration = { [weak self] in self?.showDeclarationReview() }
+        hub.onQuit = { [weak self] in self?.quitCompletely() }
+        #if DEBUG
+        if MacFixture.isOn { MacFixture.applyNavigation(model) }
+        #endif
+        self.hub = hub
+        return hub
+    }
+
+    /// A device's quick actions in the tray: the remote-access kinds it
+    /// reports (dimmed with the reason when this Mac cannot reach it), its
+    /// device page, and the peer in the main window.
+    private func trayQuickActions(_ entry: PeerMenuEntry) -> [TrayQuickAction] {
+        guard let hub = windowHub() else { return [] }
+        let model = hub.model
+        let d = model.deviceStrings
+        let device = model.consoleDevice(publicKey: entry.publicKey)
+        let name = device?.displayName ?? entry.name
+        let access = model.directAccess(publicKey: entry.publicKey, name: name, address: entry.vpnIP, online: true)
+        var actions = model.endpoints(publicKey: entry.publicKey).map { e in
+            TrayQuickAction(title: d.remoteTitle(e.kind), symbol: e.kind.symbol, enabled: access == .ok,
+                            help: d.reason(access) ?? d.remoteTo(e.kind, device: name)) {
+                model.openRemote(e.kind, name: name, publicKey: entry.publicKey, address: entry.vpnIP, port: e.port,
+                                 nla: e.requiresNLA)
             }
         }
-        console?.show()
+        if let device {
+            actions.append(TrayQuickAction(title: model.mac("peers.openDevice"), symbol: "macwindow") {
+                hub.showMain()
+                model.openDevice(device.id)
+            })
+        }
+        actions.append(TrayQuickAction(title: model.mac("tray.showPeer"), symbol: "point.3.connected.trianglepath.dotted") {
+            hub.showMain()
+            model.openPeer(entry.publicKey)
+        })
+        return actions
     }
 
-    /// About › "Delete account…": the native console's Account page, where
-    /// the account is deleted, when the console is signed in. Otherwise
-    /// false, and the tray opens the web console's account page.
+    /// "Open Wantastic" (tray, Dock, reopen): the main window.
+    private func showMain() {
+        windowHub()?.showMain()
+    }
+
+    /// About › "Delete account…": the window's Account page, where the
+    /// account is deleted, when the console is signed in. Otherwise false,
+    /// and the tray opens the web console's account page.
     private func showConsoleAccount() -> Bool {
-        guard DataDeclaration.isAccepted(), ConsoleSession.hasStoredSession() else { return false }
-        showConsole()
-        console?.show(section: .account)
+        guard DataDeclaration.isAccepted(), ConsoleSession.hasStoredSession(), let hub = windowHub() else { return false }
+        hub.show(.account)
         return true
     }
+
+    private func showDeclarationReview() {
+        let window = DataDeclarationWindow(mode: .review) { [weak self] in self?.declaration = nil }
+        declaration = window
+        window.show()
+    }
+
+    /// Quit from the window's ⌘Q: as the tray's Quit, the VPN stops first.
+    private func quitCompletely() {
+        guard let controller else {
+            NSApp.terminate(nil)
+            return
+        }
+        controller.stopPolling()
+        Task {
+            await controller.disconnectAndWait()
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Settings › Diagnostics › "Reset VPN configuration".
+    private func resetVPNConfiguration() async {
+        guard let controller else { return }
+        await controller.disconnectAndWait()
+        #if !WANTASTIC_DIRECT
+        if let managers = try? await NETunnelProviderManager.loadAllFromPreferences() {
+            for manager in managers { try? await manager.removeFromPreferences() }
+        }
+        #endif
+        await controller.load()
+    }
+
+    /// The core's version (the `version` op answers without a session).
+    nonisolated static func coreVersion() -> String {
+        #if WANTASTIC_DIRECT
+        return "—"
+        #else
+        guard let reply = GoCoreEngine.shared.request(#"{"op":"version"}"#),
+              let object = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any]
+        else { return "—" }
+        return object["version"] as? String ?? "—"
+        #endif
+    }
+
+    #if DEBUG
+    /// UI fixtures: a fake tunnel and console; nothing real is touched.
+    private func startFixtures() {
+        guard let fixture = UITestFixture.current else { return }
+        if let appearance = MacFixture.forcedAppearance { NSApp.appearance = appearance }
+        let controller = TunnelController(loader: fixture.loader, needsStartConfig: { false })
+        self.controller = controller
+        Task {
+            await controller.load()
+            controller.startPolling()
+            self.showMain()
+            self.openFixtureTerminal()
+        }
+    }
+
+    /// `-UITestTerminal host:port:user`: a terminal window to a test SSH
+    /// server, signing in with the key in the app container's
+    /// tmp/wantastic-uitest-ssh-key (memory store only); `-UITestTrust`
+    /// answers the host-key question.
+    private func openFixtureTerminal() {
+        guard let spec = MacFixture.argument("-UITestTerminal"), let hub = windowHub() else { return }
+        let parts = spec.split(separator: ":").map(String.init)
+        guard parts.count == 3, let port = Int(parts[1]) else { return }
+        let keyFile = FileManager.default.temporaryDirectory.appendingPathComponent("wantastic-uitest-ssh-key")
+        if let text = try? String(contentsOf: keyFile, encoding: .utf8) {
+            try? SSHKeyManager.importKey(text, into: hub.model.terminal.secrets)
+        }
+        hub.openTerminal(SSHTarget(deviceID: "uitest-\(parts[0])", deviceName: "build-server", address: parts[0], port: port,
+                                   user: parts[2]),
+                         credentials: SSHCredentials(useKey: true))
+        if ProcessInfo.processInfo.arguments.contains("-UITestTrust") {
+            Task {
+                for _ in 0..<50 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if let session = hub.keyTerminal, case .awaitingHostKey = session.state {
+                        session.answerHostKey(trust: true)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     /// With no account configuration in the App Group container, does what
     /// the daemon does on a desktop that is not signed in: keeps a claim key,

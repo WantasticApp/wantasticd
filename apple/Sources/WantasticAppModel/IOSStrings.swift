@@ -18,6 +18,22 @@ public struct IOSStrings: Sendable {
 
     public static let english = IOSStrings("en")
 
+    /// The Mac window reuses these strings with `device` "Mac": French and
+    /// German templates written for "iPhone"/"iPad" (neuter, vowel-initial)
+    /// take the masculine forms for "Mac".
+    static func macGrammar(_ text: String, language: String) -> String {
+        switch language {
+        case "fr":
+            return text.replacingOccurrences(of: "cet Mac", with: "ce Mac")
+                .replacingOccurrences(of: "Cet Mac", with: "Ce Mac")
+        case "de":
+            return text.replacingOccurrences(of: "Dieses Mac ", with: "Dieser Mac ")
+                .replacingOccurrences(of: "dieses Mac ", with: "diesen Mac ")
+        default:
+            return text
+        }
+    }
+
     /// The tray's strings in the same language (status lines, consent text).
     public var tray: TrayStrings { TrayStrings(language) }
 
@@ -26,6 +42,7 @@ public struct IOSStrings: Sendable {
     public func callAsFunction(_ key: String, _ values: [String: String] = [:]) -> String {
         var text = iosCatalog[language]?[key] ?? iosCatalog["en"]?[key] ?? tray(key)
         text = text.replacingOccurrences(of: "{device}", with: device)
+        if device == "Mac" { text = Self.macGrammar(text, language: language) }
         for (name, value) in values {
             text = text.replacingOccurrences(of: "{\(name)}", with: value)
         }

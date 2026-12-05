@@ -25,6 +25,31 @@ public enum AccountTier: String, Sendable, Equatable, Decodable {
     }
 }
 
+/// One port of the hub's scan of a device (`discovered_ports`).
+public struct DiscoveredPort: Sendable, Equatable, Hashable, Decodable {
+    public var port: Int
+    public var service: String
+    public var `protocol`: String
+    public var isWebpage: Bool
+
+    public init(port: Int, service: String = "", protocol: String = "tcp", isWebpage: Bool = false) {
+        self.port = port
+        self.service = service
+        self.protocol = `protocol`
+        self.isWebpage = isWebpage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        port = Int(c.lenient(.port, FlexInt64(0)).value)
+        service = c.lenient(.service, "")
+        `protocol` = c.lenient(.protocol, "")
+        isWebpage = c.lenient(.isWebpage, false)
+    }
+
+    private enum CodingKeys: String, CodingKey { case port, service, `protocol`, isWebpage }
+}
+
 public struct OSFingerprint: Sendable, Equatable, Decodable {
     public var osFamily: String
     public var osVersion: String
@@ -78,6 +103,8 @@ public struct Peer: Sendable, Equatable, Identifiable, Decodable {
     public var viewerCanWrite: Bool
     public var hasWinbox: Bool
     public var fingerprint: OSFingerprint?
+    /// The hub's port scan of the device (web page and Winbox detection).
+    public var discoveredPorts: [DiscoveredPort] = []
 
     public init(id: String, name: String = "", publicKey: String = "", assignedIp: String = "", isOnline: Bool = false,
                 lastSeenAt: Date? = nil, tags: [String] = [], rxBytes: Int64 = 0, txBytes: Int64 = 0) {
@@ -133,12 +160,14 @@ public struct Peer: Sendable, Equatable, Identifiable, Decodable {
         viewerCanWrite = c.lenient(.viewerCanWrite, false)
         hasWinbox = c.lenient(.hasWinbox, false)
         fingerprint = c.lenient(.fingerprint)
+        discoveredPorts = c.lenient(.discoveredPorts, [])
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, accountId, name, publicKey, assignedIp, allowedIps, createdAt, lastHandshake, lastSeenAt, lastOnlineAt
         case isOnline, rxBytes, txBytes, tags, endpoint, endpointCountryCode, endpointCountryName, notes, clientType
         case deviceFamily, notificationEnabled, isShared, ownerName, viewerCanWrite, hasWinbox, fingerprint
+        case discoveredPorts
     }
 
     /// The name to show: the device name, else its VPN IP, else its id.
@@ -291,6 +320,17 @@ public struct DashboardActivity: Sendable, Equatable, Identifiable, Decodable {
     public var timestamp: Date?
     public var peerName: String
 
+    public init(id: String, type: String, title: String, subtitle: String = "", state: String = "ended",
+                timestamp: Date? = nil, peerName: String = "") {
+        self.id = id
+        self.type = type
+        self.title = title
+        self.subtitle = subtitle
+        self.state = state
+        self.timestamp = timestamp
+        self.peerName = peerName
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.lenient(.id, UUID().uuidString)
@@ -397,6 +437,9 @@ public struct AccountInfo: Sendable, Equatable, Decodable {
     public var passwordless: Bool
     /// The caller's own email: what deletion erases and must be typed.
     public var ownEmail: String
+    /// The network's own name (`account.name`), e.g. the company.
+    public var accountName: String = ""
+    public var phone: String = ""
 
     public init(accountId: String = "", tenantId: String = "", fullName: String = "", email: String = "",
                 tier: AccountTier = .free, twoFaMethod: String = "", peerCount: Int = 0, maxPeers: Int = 0,
@@ -415,13 +458,15 @@ public struct AccountInfo: Sendable, Equatable, Decodable {
 
     private struct Inner: Decodable {
         var id: String
+        var name: String
         var tier: AccountTier
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = c.lenient(.id, "")
+            name = c.lenient(.name, "")
             tier = c.lenient(.tier, AccountTier.free)
         }
-        private enum CodingKeys: String, CodingKey { case id, tier }
+        private enum CodingKeys: String, CodingKey { case id, name, tier }
     }
 
     public init(from decoder: Decoder) throws {
@@ -439,10 +484,13 @@ public struct AccountInfo: Sendable, Equatable, Decodable {
         maxPeers = c.lenient(.maxPeers, 0)
         passwordless = c.lenient(.passwordless, false)
         ownEmail = c.lenient(.ownEmail, "")
+        accountName = inner?.name ?? ""
+        phone = c.lenient(.phone, "")
     }
 
     private enum CodingKeys: String, CodingKey {
         case account, tenantId, fullName, email, twoFaMethod, createdAt, lastLogin, peerCount, maxPeers, passwordless, ownEmail
+        case phone
     }
 
     /// The email deletion asks for: the caller's own, else the account's.

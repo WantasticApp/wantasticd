@@ -77,7 +77,7 @@ private func goCatalog() throws -> [String: [String: String]] {
         // sign-in card and the data declaration window.
         #expect(Set(swift.keys).subtracting(goStrings.keys)
                     == Set(["details.allow.vpn", "exit.connect.first"] + signInCardKeys + consentKeys + diagnosticsKeys
-                           + firewallKeys + nativeConsoleKeys + aboutLegalKeys),
+                           + firewallKeys + nativeConsoleKeys + aboutLegalKeys + helpKeys),
                 "language \(lang)")
     }
 }
@@ -207,3 +207,6 @@ func dataDeclarationFitsWithoutScrolling(_ lang: String) throws {
     #expect(window.contentLayoutRect.height >= height - 1, "\(lang)")
     #expect(content.userInterfaceLayoutDirection == (lang == "ar" ? .rightToLeft : .leftToRight))
 }
+
+/// "Get help" in the menu (owner rule: every surface links to the docs).
+let helpKeys = ["help.get", "help.tooltip"]

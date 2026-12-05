@@ -7,7 +7,9 @@ import WantasticAppModel
 import WantasticConsole
 import WantasticConsoleAPI
 import WantasticControl
+import WantasticDevicePages
 import WantasticKit
+import WantasticTerminal
 import WantasticTray
 import WantasticTunnel
 
@@ -80,8 +82,13 @@ final class AppModel {
     @ObservationIgnored private let logger = Logger(subsystem: AppIdentity.appBundleID, category: "app")
     #if DEBUG
     /// UI tests (`-UITestFixtures`): a fake tunnel and console, no system state.
-    @ObservationIgnored private let fixture = UITestFixture.current
+    @ObservationIgnored let fixture = UITestFixture.current
     #endif
+
+    // Device pages (MAC_MAIN_WINDOW.md section 9; Devices/DevicePagesHost.swift)
+    let deviceTools = DeviceToolsState()
+    /// Made on the first SSH connection (Devices/DevicePagesHost.swift).
+    @ObservationIgnored var terminalStoresCache: TerminalStores?
 
     init() {
         let language = TrayStrings.current.language
@@ -99,6 +106,8 @@ final class AppModel {
             controller = TunnelController(loader: fixture.loader, needsStartConfig: { false })
             // The Allow card shows over the tabs (as after a declined prompt).
             if fixture.noVPNConfig { permissionDenied = true }
+            // The one-shot remote-access check never leaves the app.
+            deviceTools.probe = DevicePagesFixtures.probe
         }
         #endif
     }
@@ -154,6 +163,11 @@ final class AppModel {
         #if DEBUG
         if let fixture, fixture.startError, lastFailed == nil {
             failed("The VPN could not start.", retry: .connect)
+        }
+        // -UITestDevice <id>: the Console tab with that device's page open.
+        let args = ProcessInfo.processInfo.arguments
+        if fixture != nil, let i = args.firstIndex(of: "-UITestDevice"), i + 1 < args.count {
+            openConsoleDevice(args[i + 1])
         }
         #endif
     }

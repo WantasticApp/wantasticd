@@ -104,11 +104,13 @@ import WantasticKit
         #expect(ConsoleSection.access.webPage == .access)
     }
 
-    /// Guidelines 3.1.1/3.1.3: no in-app purchase exists, so the app shows
-    /// the plan but never links to where one is bought, and never mentions
-    /// an App Store subscription.
+    /// No in-app purchase exists and no section page leads to checkout;
+    /// the one way to plans is Account's button to the web billing page
+    /// (owner decision 2026-12-05: web checkout everywhere), and the app
+    /// never mentions an App Store subscription.
     @Test func billingNeverLinksToAPurchasePage() {
         #expect(ConsoleSection.billing.webPage == nil)
+        #expect(WebPage.billing.path == "/billing")
         for section in ConsoleSection.allCases {
             #expect(section.webPage?.path.contains("billing") != true)
         }

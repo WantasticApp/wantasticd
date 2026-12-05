@@ -190,11 +190,15 @@ struct ConsoleSplitView: View {
 // (iOS/ConsoleTabRoot.swift).
 
 /// "Connecting…", "Connection lost. Reconnecting…".
-struct ConnectionBanner: View {
+public struct ConnectionBanner: View {
     let session: ConsoleSession
     @Environment(\.consoleStrings) private var s
 
-    var body: some View {
+    public init(session: ConsoleSession) {
+        self.session = session
+    }
+
+    public var body: some View {
         if let text {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -241,12 +245,17 @@ struct BrowserSectionView: View {
 }
 
 /// Shown once after the account was deleted.
-struct DeletedView: View {
+public struct DeletedView: View {
     let session: ConsoleSession
     let macSignedOut: Bool
     @Environment(\.consoleStrings) private var s
 
-    var body: some View {
+    public init(session: ConsoleSession, macSignedOut: Bool) {
+        self.session = session
+        self.macSignedOut = macSignedOut
+    }
+
+    public var body: some View {
         ContentUnavailableView {
             Label(s("accountDelete.done"), systemImage: "checkmark.circle")
         } description: {
@@ -262,11 +271,15 @@ struct DeletedView: View {
 }
 
 /// A banner over cached data: "Offline · showing data from 3 min ago".
-struct StaleBanner<Value: Sendable>: View {
+public struct StaleBanner<Value: Sendable>: View {
     let data: Loadable<Value>
     @Environment(\.consoleStrings) private var s
 
-    var body: some View {
+    public init(data: Loadable<Value>) {
+        self.data = data
+    }
+
+    public var body: some View {
         if data.fromCache, let at = data.fetchedAt {
             Label(s("conn.offlineCached", ["time": s.relative(at)]), systemImage: "wifi.slash")
                 .font(.callout)
@@ -275,21 +288,25 @@ struct StaleBanner<Value: Sendable>: View {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            #if os(iOS)
             WTGetHelpButton(s("common.getHelp"))
-            #endif
         }
     }
 }
 
 /// Loading, failed with nothing to show, or the content.
-struct LoadableContent<Value: Sendable, Content: View>: View {
+public struct LoadableContent<Value: Sendable, Content: View>: View {
     let data: Loadable<Value>
     let retry: () async -> Void
     @ViewBuilder let content: (Value) -> Content
     @Environment(\.consoleStrings) private var s
 
-    var body: some View {
+    public init(data: Loadable<Value>, retry: @escaping () async -> Void, @ViewBuilder content: @escaping (Value) -> Content) {
+        self.data = data
+        self.retry = retry
+        self.content = content
+    }
+
+    public var body: some View {
         if let value = data.value {
             content(value)
         } else if let error = data.error, !data.isLoading {
@@ -299,9 +316,7 @@ struct LoadableContent<Value: Sendable, Content: View>: View {
                 Text(error)
             } actions: {
                 Button(s("common.retry")) { Task { await retry() } }
-                #if os(iOS)
                 WTGetHelpButton(s("common.getHelp"))
-                #endif
             }
         } else {
             #if os(iOS)

@@ -74,6 +74,8 @@ targets:
         excludes:
           - Info.plist
           - "*.entitlements"
+      - path: ios/App/Support/UITestFixtures.swift
+      - path: ios/App/Support/DeviceFixtures.swift
       - path: ../docs/app-store/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:
@@ -86,6 +88,16 @@ targets:
         product: WantasticTray
       - package: WantasticPackage
         product: WantasticConsole
+      - package: WantasticPackage
+        product: WantasticConsoleAPI
+      - package: WantasticPackage
+        product: WantasticAppModel
+      - package: WantasticPackage
+        product: WantasticDevicePages
+      - package: WantasticPackage
+        product: WantasticTerminal
+      - package: WantasticPackage
+        product: WantasticMacUI
       - package: WantasticPackage
         product: WantasticControl
       - package: WantasticPackage

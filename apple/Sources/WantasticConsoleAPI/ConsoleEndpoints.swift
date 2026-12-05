@@ -76,10 +76,9 @@ public struct ConsoleEndpoints: Sendable, Equatable {
     }
 }
 
-/// The web console's pages (console/src/lib/routes.ts `routePath`). There
-/// is deliberately no billing or register page: the app never links to
-/// where a plan is chosen or bought (App Store guidelines 3.1.1 and 3.1.3;
-/// the web sign-up page has the plan picker and the checkout).
+/// The web console's pages (console/src/lib/routes.ts `routePath`). Plans
+/// are bought on the web only (owner decision 2026-12-05): the Account page
+/// has one Upgrade / Manage subscription button that opens `billing`.
 public enum WebPage: Sendable, Equatable {
     case dashboard
     case devices
@@ -89,6 +88,10 @@ public enum WebPage: Sendable, Equatable {
     case accountProfile
     case login
     case resetPassword
+    /// Plans and subscription (owner decision 2026-12-05: web checkout
+    /// everywhere). Opened unmarked: the console sends visits marked as an
+    /// app session away from its purchase pages.
+    case billing
 
     public var path: String {
         switch self {
@@ -102,6 +105,7 @@ public enum WebPage: Sendable, Equatable {
         case .accountProfile: return "/accounts/profile"
         case .login: return "/login"
         case .resetPassword: return "/reset-password"
+        case .billing: return "/billing"
         }
     }
 }

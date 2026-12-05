@@ -42,7 +42,8 @@ public struct ConsoleTabRoot: View {
 }
 
 /// The sections the iOS app shows natively; the rest open in Safari.
-let nativeIOSSections: [ConsoleSection] = [.overview, .devices, .account, .billing]
+/// No Billing screen: Account has the plan and the one web billing button.
+let nativeIOSSections: [ConsoleSection] = [.overview, .devices, .account]
 let browserIOSSections: [ConsoleSection] = [.topology, .exitNodes, .localAccess, .access]
 
 struct ConsoleSections: View {
@@ -74,14 +75,14 @@ struct ConsoleSections: View {
                                 dashboard
                             }
                         }
-                        .navigationDestination(for: String.self) { id in DeviceDetailScreen(session: session, peerID: id) }
+                        .navigationDestination(for: String.self) { id in deviceScreen(id) }
                     }
                 }
             } else {
                 NavigationStack(path: $path) {
                     dashboard
                         .navigationDestination(for: ConsoleSection.self) { section in screen(section) }
-                        .navigationDestination(for: String.self) { id in DeviceDetailScreen(session: session, peerID: id) }
+                        .navigationDestination(for: String.self) { id in deviceScreen(id) }
                 }
             }
         }
@@ -90,6 +91,16 @@ struct ConsoleSections: View {
         .onChange(of: session.requestedSection) { takeRequests() }
         .onChange(of: session.requestedDevice) { takeRequests() }
         .task(id: session.refreshToken) { await overview.run() }
+    }
+
+    /// A device: the device pages when the app provides their hooks
+    /// (always in the iOS app), else the plain detail.
+    @ViewBuilder private func deviceScreen(_ id: String) -> some View {
+        if let host = session.deviceHost {
+            DevicePageScreen(session: session, host: host, peerID: id)
+        } else {
+            DeviceDetailScreen(session: session, peerID: id)
+        }
     }
 
     /// The root: account card, tiles, Manage, In the web console.

@@ -9,7 +9,7 @@ import WebKit
 
 /// Native sign-in with the account's own email and password (no Sign in
 /// with Apple: no third-party login is offered, guideline 4.8).
-struct SignInView: View {
+public struct SignInView: View {
     let session: ConsoleSession
     @State private var model: SignInModel
     @Environment(\.consoleStrings) private var s
@@ -17,12 +17,12 @@ struct SignInView: View {
 
     enum Field: Hashable { case email, password, code, captcha }
 
-    init(session: ConsoleSession) {
+    public init(session: ConsoleSession) {
         self.session = session
         _model = State(initialValue: SignInModel(session: session))
     }
 
-    var body: some View {
+    public var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 Image(systemName: "network.badge.shield.half.filled")
